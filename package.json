@@ -1,0 +1,37 @@
+{
+  "name": "dba-mcp",
+  "version": "0.1.0",
+  "description": "MCP server (stdio) for DBA.dk, the Danish second-hand marketplace: search, listing details, price checks, and managing your own ads. Personal, low-volume use.",
+  "main": "dist/index.js",
+  "bin": {
+    "dba-mcp": "dist/index.js"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc && chmod +x dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test 'build-test/test/**/*.test.js'",
+    "check": "npm run typecheck && npm test && npm run build",
+    "start": "node dist/index.js"
+  },
+  "keywords": [
+    "mcp",
+    "dba",
+    "denmark",
+    "marketplace"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "cheerio": "^1.2.0",
+    "zod": "^4.6.5",
+    "playwright-core": "^1.63.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "typescript": "^6.0.3"
+  }
+}
