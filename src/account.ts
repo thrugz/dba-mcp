@@ -27,7 +27,7 @@ export class StoredSession implements SessionProvider {
   }
 }
 
-export const FACETS = ['ACTIVE', 'EXPIRED', 'DISPOSED', 'ALL'] as const;
+export const FACETS = ['ACTIVE', 'DRAFT', 'EXPIRED', 'DISPOSED', 'ALL'] as const;
 export type Facet = (typeof FACETS)[number];
 
 export interface AdAction {
@@ -65,7 +65,7 @@ export interface EditorItem {
     trade_type?: string;
     category?: number;
     condition?: number;
-    address?: { postalcode?: string; postalname?: string };
+    address?: { postalcode?: string; postalname?: string; country?: string };
     image?: { uri: string }[];
     [k: string]: unknown;
   };
@@ -237,7 +237,7 @@ export async function validateEdit(http: Http, id: string, item: EditorItem, dat
 export async function saveEdit(http: Http, id: string, item: EditorItem, data: EditorItem['data']) {
   const r = await http.authed('PUT', `${EDITOR}/${encodeURIComponent(id)}`, {
     headers: { 'E-Tag': item.etag, referer: `https://www.dba.dk/recommerce/create/${id}` },
-    body: JSON.stringify({ commit: true, data }),
+    body: JSON.stringify({ commit: true, data, itemState: 'edit' }),
   });
   if (r.status === 412) throw new DbaError('The ad changed since it was loaded. Try again.', 412);
   const res = r.text ? parseJson<{ violations?: Violation[]; redirectUrl?: string; requiredVerification?: boolean }>(r.text, 'the save') : {};

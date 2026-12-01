@@ -15,7 +15,7 @@ export function registerAccountTools(server: McpServer, http: Http): void {
       title: 'My DBA ads',
       description:
         'List the user\'s own DBA ads ("Mine annoncer") with status, price, days left and last edit. ' +
-        'status: ACTIVE (default), EXPIRED (Udløbet), DISPOSED (Afsluttet: sold or ended), ALL.',
+        'status: ACTIVE (default), DRAFT (Kladde: unpublished drafts), EXPIRED (Udløbet), DISPOSED (Afsluttet: sold or ended), ALL.',
       inputSchema: {
         status: z.enum(FACETS).optional(),
         search: z.string().optional().describe('Text in the ad'),

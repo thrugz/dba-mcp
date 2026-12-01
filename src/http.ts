@@ -101,7 +101,7 @@ export class Http {
   async authed(
     method: string,
     pathOrUrl: string,
-    init: { body?: string; headers?: Record<string, string>; accept?: string } = {},
+    init: { body?: string | FormData; headers?: Record<string, string>; accept?: string } = {},
   ): Promise<AuthResponse> {
     const session = this.opts.session;
     if (!session) throw new DbaError('Not logged in to DBA. Run `dba-mcp login` in a terminal first.');
@@ -121,7 +121,7 @@ export class Http {
           ...init.headers,
           cookie,
         };
-        if (body !== undefined && !Object.keys(headers).some((h) => h.toLowerCase() === 'content-type')) {
+        if (typeof body === 'string' && !Object.keys(headers).some((h) => h.toLowerCase() === 'content-type')) {
           headers['content-type'] = 'application/json';
         }
         const ctrl = new AbortController();

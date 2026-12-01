@@ -19,7 +19,19 @@ import {
   saveEdit,
   validateEdit,
 } from '../account.js';
-import { Http } from '../http.js';
+import {
+  applyDraft,
+  formFields,
+  MAX_IMAGES,
+  newDraft,
+  publishDraft,
+  renderDraft,
+  renderFields,
+  saveDraft,
+  uploadImages,
+  validateDraft,
+} from '../create.js';
+import { DbaError, Http } from '../http.js';
 import { parseItemId } from '../item.js';
 import { fail, ok } from './result.js';
 
@@ -114,6 +126,117 @@ export function registerWriteTools(server: McpServer, http: Http): void {
           stillDiff.length === 0
             ? `Saved. Ad ${id} now has the new ${Object.entries(changes).filter(([, v]) => v !== undefined).map(([k]) => k).join(', ')}.\nhttps://www.dba.dk/recommerce/forsale/item/${id}`
             : `DBA accepted the request, but the ad does not show all changes yet:\n${stillDiff.join('\n')}\nCheck it on https://www.dba.dk/my-items`,
+        );
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    'dba_draft_ad',
+    {
+      title: 'Draft a new DBA ad',
+      description:
+        'Create or update a private draft of a new ad on DBA Markedspladsen (not published, only the user sees it under My items, Kladde). ' +
+        'Leave out draft to start a new one; pass draft to change it. Uploads local images, saves, and returns DBA\'s own check, ' +
+        'the category\'s extra fields (brand, condition, size, ...) with their allowed values, and the draft as it would be published. ' +
+        'Category: a value from dba_filters (deepest level, e.g. "2.93.3215.43" Bærbare computere). ' +
+        'Publishing is a separate step: dba_publish_ad.',
+      inputSchema: {
+        draft: z.string().optional().describe('Draft id from an earlier dba_draft_ad call'),
+        title: z.string().min(1).max(200).optional(),
+        description: z.string().min(1).max(10_000).optional(),
+        price: z.number().int().min(0).max(100_000_000).optional().describe('Price in DKK'),
+        giveaway: z.boolean().optional().describe('Give it away for free (Gives væk) instead of selling'),
+        category: z.string().optional().describe('Category value from dba_filters'),
+        attributes: z
+          .record(z.string(), z.union([z.string(), z.number()]))
+          .optional()
+          .describe('Extra fields by name, values from the field list, e.g. {"condition": 3, "laptops_brand": 631}; "" removes one'),
+        images: z
+          .array(z.string())
+          .max(MAX_IMAGES)
+          .optional()
+          .describe('Absolute paths of local image files, in display order; replaces the draft\'s images'),
+        postalcode: z.string().regex(/^\d{4}$/).optional().describe('Where you sell from; default is your profile\'s'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ draft, images, ...input }) => {
+      try {
+        let id: string;
+        if (draft) {
+          id = parseItemId(draft);
+          const ad = await getMyAd(http, id);
+          if (ad.state.type !== 'DRAFT') throw new DbaError(`Ad ${id} is not a draft (it is ${ad.state.label}). Use dba_edit_ad for published ads.`);
+        } else {
+          id = await newDraft(http);
+        }
+        const uploaded = images?.length ? await uploadImages(http, id, images) : undefined;
+        const current = (await validateDraft(http, id)).item;
+        const data = applyDraft(current.data, input);
+        if (uploaded) data.image = uploaded;
+        await saveDraft(http, id, data);
+        const { item, violations } = await validateDraft(http, id);
+        const fields = await formFields(http, id);
+        return ok(
+          [
+            draft ? `Draft ${id} updated.` : `New draft ${id} created (private).`,
+            '',
+            renderDraft(id, item.data, fields),
+            '',
+            violations.length
+              ? `DBA needs these fixed before it can be published:\n${renderViolations(violations)}`
+              : 'DBA\'s check passed. To publish, show the user this draft and call dba_publish_ad after they say yes.',
+            fields.length ? `\nFields for this category (name "label": value=meaning):\n${renderFields(fields)}` : undefined,
+            '\nA draft nobody wants can be removed with dba_ad_action action=delete.',
+          ]
+            .filter((x) => x !== undefined)
+            .join('\n'),
+        );
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
+  server.registerTool(
+    'dba_publish_ad',
+    {
+      title: 'Publish my DBA draft',
+      description:
+        'Publish a draft made with dba_draft_ad, exactly as it is stored, so it goes live on DBA. Without confirm it only shows the draft and DBA\'s check. ' +
+        CONFIRM_NOTE,
+      inputSchema: {
+        draft: z.string().describe('Draft id'),
+        confirm: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ draft, confirm }) => {
+      try {
+        const id = parseItemId(draft);
+        const ad = await getMyAd(http, id);
+        if (ad.state.type !== 'DRAFT') return ok(`Ad ${id} is not a draft (it is ${ad.state.label}). Nothing to publish.`);
+        const { item, violations } = await validateDraft(http, id);
+        if (violations.length) return ok(`Not ready, DBA needs these fixed first (use dba_draft_ad):\n${renderViolations(violations)}`);
+        if (!confirm) {
+          return ok(['PREVIEW, nothing published. This goes live on DBA:', '', renderDraft(id, item.data), '', CONFIRM_NOTE].join('\n'));
+        }
+        const res = await publishDraft(http, id);
+        if (!res.published) return ok(`DBA did not publish it:\n${renderViolations(res.violations)}`);
+        const after = await getMyAd(http, id).catch(() => undefined);
+        return ok(
+          [
+            after?.state.type === 'DRAFT'
+              ? `DBA accepted it, but the ad is still a draft. It may need a step on dba.dk: ${res.redirectUrl ?? `https://www.dba.dk/recommerce/create/${id}`}`
+              : `Published: "${res.data.title}" (${id}).`,
+            after ? renderSummary(after) : undefined,
+            res.redirectUrl && after?.state.type !== 'DRAFT' ? `DBA's next page (extras, optional): ${res.redirectUrl}` : undefined,
+          ]
+            .filter(Boolean)
+            .join('\n'),
         );
       } catch (e) {
         return fail(e);
