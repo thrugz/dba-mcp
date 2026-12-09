@@ -80,4 +80,4 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the endpoints and decisions.
 
 ## Licence
 
-MIT.
+MIT, see [LICENSE](LICENSE). Not affiliated with DBA or Vend. Use it for your own account, lightly, and within DBA's terms.
