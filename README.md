@@ -51,10 +51,10 @@ For Claude Desktop, add the same command to `claude_desktop_config.json` under `
 | `dba_messages` | Your conversations grouped by ad: who (MitID verified, rating), last message, unread count | yes |
 | `dba_conversation` | One conversation in full, oldest first (does not mark it read) | yes |
 | `dba_send_message` | Reply in a conversation (write) | yes |
-| `dba_ad_action` | Mark as sold, hide from search, show again, republish, delete (write) | yes |
+| `dba_ad_action` | Mark as sold, undo sold, hide from search, show again, delete (write) | yes |
 | `dba_edit_ad` | Change title, description or price (write) | yes |
 | `dba_draft_ad` | Start or change a private draft of a new ad: title, description, price or give away, category, the category's own fields (brand, condition, ...), images from local files or a folder, postcode. Returns DBA's check and the fields with their allowed values (write, draft only) | yes |
-| `dba_publish_ad` | Publish a draft exactly as stored, through DBA's whole flow: delivery set to pick-up only, the free Basis package. Never buys a paid package or extra (write) | yes |
+| `dba_publish_ad` | Publish a draft exactly as stored, through DBA's whole flow: delivery (pick-up only by default, or DBA shipping "Fiks færdig" with a package size; the buyer pays the freight), the free Basis package. Never buys a paid package or extra (write) | yes |
 
 Skill: [`skills/dba-sell`](skills/dba-sell/SKILL.md) is the full selling workflow for Claude: what are you selling, add photos (it reads them), researched price, Danish ad, draft, publish after your yes. Copy the folder to `~/.claude/skills/dba-sell` (Claude Code) or upload it as a skill in Claude. The same flow, shorter, is the MCP prompt `sell_item`: questions, price check, category, Danish ad text, draft with photos, publish after your yes.
 
@@ -76,7 +76,7 @@ Verified by tests (30, `npm test`): listing page parsing against a real page, se
 
 Verified live from Node on macOS (01/12 2026): `login` with Brave and `status` (session saved, My items read). Verified live in a browser on a real account (same day): the search API and its filters and sorts, listing pages, the My items list and per-ad data, the statistics page, the messages list and a conversation, the edit dry run (validation returns violations and leaves the ad untouched), and creating a draft, saving its category and reading the category's fields from the editor page.
 
-Verified live on 09/12 2026 with a real ad: draft, image upload, category fields, the commit, the delivery step (pick-up only) and the free package. The delivery and package steps were then added to `dba_publish_ad`; their first run through the tool itself is still to come. Not yet verified live: a real save through `dba_edit_ad`, a real `dba_ad_action` (deleting a draft was verified) and a real `dba_send_message`. They follow DBA's own web app code exactly, but run the first one on an ad you don't mind, and check it on dba.dk.
+Verified live on 09/12 2026 with a real ad: draft, image upload, category fields, the commit, the delivery step (pick-up only) and the free package. The delivery and package steps were then added to `dba_publish_ad`; their first run through the tool itself is still to come. DBA shipping was mapped on a throwaway draft (stopped at the package page, nothing ordered, draft deleted); its first real run through the tool is still to come. Not yet verified live: a real save through `dba_edit_ad`, a real `dba_ad_action` (deleting a draft was verified) and a real `dba_send_message`. They follow DBA's own web app code exactly, but run the first one on an ad you don't mind, and check it on dba.dk.
 
 See [docs/DESIGN.md](docs/DESIGN.md) for the endpoints and decisions.
 

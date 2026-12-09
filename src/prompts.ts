@@ -15,7 +15,7 @@ export function sellPromptText(item: string, photos?: string, writeEnabled = tru
     '4. Write a short, honest Danish title and description: what it is, condition, what is included and not included.',
     writeEnabled
       ? '5. dba_draft_ad with the photos. Set the category fields it lists (condition etc.). Fix anything DBA\'s check reports.\n' +
-        '6. Show me the whole draft, and publish with dba_publish_ad only after I say yes. Publishing is pick-up only with the free package.'
+        '6. Show me the whole draft, and publish with dba_publish_ad only after I say yes. Ask me if I want pick-up only or DBA shipping (and which package size). Always the free package.'
       : '5. Writing is off (DBA_ENABLE_WRITE is not set), so give me the text to paste into dba.dk myself.',
     'Use Danish on DBA, and talk to me in the language I write in.',
   ].join('\n');

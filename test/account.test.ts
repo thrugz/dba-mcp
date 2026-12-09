@@ -33,6 +33,9 @@ test('pickAction maps friendly names to what DBA offers', () => {
   assert.equal(pickAction(ad, 'hide')?.name, 'PAUSE');
   assert.equal(pickAction(ad, 'delete')?.name, 'DELETE');
   assert.equal(pickAction(ad, 'unhide'), undefined);
+  assert.equal(pickAction(ad, 'unsold'), undefined);
+  const sold = { ...ad, state: { type: 'DISPOSED', label: 'Solgt' }, actions: [{ name: 'UNDISPOSE', label: 'Ikke solgt', method: 'DELETE', url: '', path: '/items/10000002/undispose-and-play' }] };
+  assert.equal(pickAction(sold, 'unsold')?.path, '/items/10000002/undispose-and-play');
 });
 
 test('performAction sends the CSRF token to the action endpoint', async () => {

@@ -239,8 +239,13 @@ export async function publishDraft(http: Http, id: string) {
  *
  * 1. Delivery ("Fiks færdig fragt og betaling", /recommerce/delivery/<id>):
  *    POST /recommerce/delivery/api/delivery?finnkode=<id> with JSON {meetup: true, shipping: false}
- *    for pick-up only ("Jeg kan ikke sende varen"). DBA shipping sends shipping: true plus a
- *    shippingInfo block that is not mapped, so it is not offered here.
+ *    for pick-up only ("Jeg kan ikke sende varen"). DBA shipping ("Fiks færdig", mapped 09/12 2026 on a
+ *    throwaway draft) sends {meetup, shipping: true, sellerPaysShipping, buyNow, shippingInfo: {size,
+ *    address, streetName, streetNo, city, postalCode, floorType, floorNo, flatNo, houseType,
+ *    deliveryPointId, hasHousehold, saveAddress, name, phoneNumber}}. size is XSMALL..XLARGE. The
+ *    seller's saved name, phone and address come from the delivery page itself: <main
+ *    id="tjt-ad-delivery-layout" data-props='{json}'>, uiText.sections.shipping.address, next to the
+ *    carriers (providers.options: DAO, Bring, PostNord with the buyer's price for the current size).
  *    GET /recommerce/delivery/api/redirect/shipping/next/<id> then gives {relativeUrl} of the next page.
  * 2. Package (/recommerce/choose-products?adId=<id>): the page embeds its data as base64 JSON in
  *    <div id="app" data-config='...'>: props.csrfToken, props.choices (packages, each with
@@ -267,6 +272,123 @@ export async function setPickupOnly(http: Http, id: string): Promise<void> {
     headers: { referer: `https://www.dba.dk/recommerce/delivery/${id}?editMode=false` },
   });
   if (r.status < 200 || r.status >= 300) throw new DbaError(`DBA did not take the delivery choice (${r.status}).`, r.status);
+}
+
+export const PACKAGE_SIZES = ['XSMALL', 'SMALL', 'MEDIUM', 'LARGE', 'XLARGE'] as const;
+export type PackageSize = (typeof PACKAGE_SIZES)[number];
+export const PACKAGE_SIZE_TEXT: Record<PackageSize, string> = {
+  XSMALL: 'Ekstra lille: up to 3 kg, 45 x 30 x 15 cm',
+  SMALL: 'Lille: up to 5 kg, 50 x 40 x 20 cm',
+  MEDIUM: 'Mellem: up to 10 kg, 50 x 40 x 20 cm',
+  LARGE: 'Stor: up to 15 kg, 80 x 50 x 30 cm',
+  XLARGE: 'Ekstra stor: up to 20 kg, 100 x 50 x 40 cm',
+};
+
+export interface ShippingOptions {
+  size: PackageSize;
+  /** "Fast pris eller modtag bud" (true, DBA's default) or "Modtag kun bud" (false). */
+  buyNow?: boolean;
+  /** "Betal fragten for køber": the shipping is taken off the sale price. Off unless asked for. */
+  sellerPaysShipping?: boolean;
+  /** Also allow pick-up / direct deals next to DBA shipping. */
+  alsoPickup?: boolean;
+}
+
+export interface SellerAddress {
+  name?: string;
+  phoneNumber?: string;
+  address?: string;
+  streetName?: string;
+  streetNo?: string;
+  houseType?: string;
+  floorNo?: number;
+  floorType?: string;
+  flatNo?: number;
+  deliveryPointId?: number;
+  postalCode?: string;
+  city?: string;
+}
+export interface Carrier {
+  name?: string;
+  product?: string;
+  title?: string;
+  text?: string;
+}
+export interface DeliveryPage {
+  address?: SellerAddress;
+  carriers: Carrier[];
+  context?: Record<string, unknown>;
+}
+
+/** Read the seller's saved shipping details and the carriers from DBA's delivery page. */
+export function parseDeliveryPage(html: string): DeliveryPage | undefined {
+  const raw = cheerio.load(html)('main#tjt-ad-delivery-layout').attr('data-props');
+  if (!raw) return undefined;
+  try {
+    const props = JSON.parse(raw) as {
+      uiText?: { context?: Record<string, unknown>; sections?: { shipping?: { address?: SellerAddress; providers?: { options?: Carrier[] } } } };
+    };
+    const sh = props.uiText?.sections?.shipping;
+    return { address: sh?.address, carriers: sh?.providers?.options ?? [], context: props.uiText?.context };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function deliveryPage(http: Http, id: string): Promise<DeliveryPage> {
+  const r = await http.authed('GET', `/recommerce/delivery/${id}?editMode=false`, { accept: 'text/html' });
+  const page = r.status === 200 ? parseDeliveryPage(r.text) : undefined;
+  if (!page) throw new DbaError('Could not read DBA\'s delivery page (it may have changed).');
+  return page;
+}
+
+/** What is missing before DBA shipping can be used (DBA needs name, mobile number and full address). */
+export function missingShippingDetails(a: SellerAddress | undefined): string[] {
+  const need: [keyof SellerAddress, string][] = [
+    ['name', 'name'],
+    ['phoneNumber', 'mobile number'],
+    ['address', 'street address'],
+    ['postalCode', 'postal code'],
+    ['city', 'city'],
+  ];
+  return need.filter(([k]) => !String(a?.[k] ?? '').trim()).map(([, label]) => label);
+}
+
+export function shippingPayload(opts: ShippingOptions, a: SellerAddress) {
+  return {
+    meetup: opts.alsoPickup ?? false,
+    shipping: true,
+    sellerPaysShipping: opts.sellerPaysShipping ?? false,
+    buyNow: opts.buyNow ?? true,
+    shippingInfo: {
+      size: opts.size,
+      address: a.address ?? '',
+      streetName: a.streetName ?? '',
+      streetNo: a.streetNo ?? '',
+      city: a.city ?? '',
+      postalCode: a.postalCode ?? '',
+      floorType: a.floorType ?? '',
+      floorNo: a.floorNo ?? 0,
+      flatNo: a.flatNo ?? 0,
+      houseType: a.houseType ?? '',
+      deliveryPointId: a.deliveryPointId ?? 0,
+      hasHousehold: false,
+      saveAddress: true,
+      name: a.name ?? '',
+      phoneNumber: a.phoneNumber ?? '',
+    },
+  };
+}
+
+/** Turn on DBA shipping (Fiks færdig) with the seller's saved details. The buyer pays the freight. */
+export async function setShipping(http: Http, id: string, opts: ShippingOptions, address: SellerAddress): Promise<void> {
+  const missing = missingShippingDetails(address);
+  if (missing.length) throw new DbaError(`DBA shipping needs your ${missing.join(', ')}. Add them once on dba.dk, or sell pick-up only.`);
+  const r = await http.authed('POST', `/recommerce/delivery/api/delivery?finnkode=${id}`, {
+    body: JSON.stringify(shippingPayload(opts, address)),
+    headers: { referer: `https://www.dba.dk/recommerce/delivery/${id}?editMode=false` },
+  });
+  if (r.status < 200 || r.status >= 300) throw new DbaError(`DBA did not take the shipping choice (${r.status}).`, r.status);
 }
 
 export async function nextStepAfterDelivery(http: Http, id: string): Promise<string | undefined> {
