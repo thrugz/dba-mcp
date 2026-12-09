@@ -13,8 +13,8 @@
  * A draft is only visible to the user (My items, "Kladde") until it is published.
  */
 
-import { readFile, stat } from 'node:fs/promises';
-import { basename, extname, isAbsolute } from 'node:path';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { basename, extname, isAbsolute, join } from 'node:path';
 import * as cheerio from 'cheerio';
 import { EditorItem, getEditorItem, parseJson, Violation } from './account.js';
 import { formatPrice } from './format.js';
@@ -111,6 +111,25 @@ export async function validateDraft(http: Http, id: string): Promise<{ item: Edi
   });
   if (r.status < 200 || r.status >= 300) throw new DbaError(`DBA could not check the draft (${r.status}).`, r.status);
   return { item, violations: parseJson<{ violations?: Violation[] }>(r.text, 'the draft check').violations ?? [] };
+}
+
+/** Expand folders to the image files in them (sorted by name); files stay in the order given. */
+export async function expandImagePaths(paths: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const p of paths) {
+    if (!isAbsolute(p)) throw new DbaError(`Image path must be absolute: ${p}`);
+    const s = await stat(p).catch(() => undefined);
+    if (!s) throw new DbaError(`Image not found: ${p}`);
+    if (s.isDirectory()) {
+      const names = (await readdir(p))
+        .filter((n) => !n.startsWith('.') && IMAGE_TYPES[extname(n).toLowerCase()])
+        .sort((a, b) => a.localeCompare(b, 'da', { numeric: true }));
+      if (names.length === 0) throw new DbaError(`No images (jpg, png, gif, webp, heic, avif) in ${p}`);
+      out.push(...names.map((n) => join(p, n)));
+    } else out.push(p);
+  }
+  if (out.length > MAX_IMAGES) throw new DbaError(`At most ${MAX_IMAGES} images (found ${out.length}).`);
+  return out;
 }
 
 /** Upload local image files to a draft. Returns the image entries in the order given. */
@@ -212,4 +231,84 @@ export async function publishDraft(http: Http, id: string) {
   const item = await getEditorItem(http, id);
   const r = await putDraft(http, id, item.etag, item.data, true);
   return { published: r.ok, violations: r.violations, redirectUrl: r.res.redirectUrl, data: item.data };
+}
+
+/*
+ * After the commit, DBA's web app takes a new ad through two more pages before it is live
+ * (mapped 09/12 2026 on a real ad):
+ *
+ * 1. Delivery ("Fiks færdig fragt og betaling", /recommerce/delivery/<id>):
+ *    POST /recommerce/delivery/api/delivery?finnkode=<id> with JSON {meetup: true, shipping: false}
+ *    for pick-up only ("Jeg kan ikke sende varen"). DBA shipping sends shipping: true plus a
+ *    shippingInfo block that is not mapped, so it is not offered here.
+ *    GET /recommerce/delivery/api/redirect/shipping/next/<id> then gives {relativeUrl} of the next page.
+ * 2. Package (/recommerce/choose-products?adId=<id>): the page embeds its data as base64 JSON in
+ *    <div id="app" data-config='...'>: props.csrfToken, props.choices (packages, each with
+ *    externalId, specificationUrn, price.rawActual) and props.purchasedChoice once one is chosen.
+ *    POST /recommerce/choose-products/api/ordernow?adId=<id>&productSpecificationUrns=<urn> with
+ *    header x-csrf-token orders it. Only the free package ("recommerce-basic", 0 kr) is ever ordered here.
+ */
+
+export interface PackageChoice {
+  heading?: string;
+  externalId?: string;
+  specificationUrn: string;
+  purchasable?: boolean;
+  price?: { actual?: string; rawActual?: number };
+  upsellChoices?: PackageChoice[];
+}
+export interface ChooseProductsConfig {
+  props?: { csrfToken?: string; choices?: PackageChoice[]; purchasedChoice?: PackageChoice | null };
+}
+
+export async function setPickupOnly(http: Http, id: string): Promise<void> {
+  const r = await http.authed('POST', `/recommerce/delivery/api/delivery?finnkode=${id}`, {
+    body: JSON.stringify({ meetup: true, shipping: false }),
+    headers: { referer: `https://www.dba.dk/recommerce/delivery/${id}?editMode=false` },
+  });
+  if (r.status < 200 || r.status >= 300) throw new DbaError(`DBA did not take the delivery choice (${r.status}).`, r.status);
+}
+
+export async function nextStepAfterDelivery(http: Http, id: string): Promise<string | undefined> {
+  const r = await http.authed('GET', `/recommerce/delivery/api/redirect/shipping/next/${id}`);
+  if (r.status !== 200) return undefined;
+  return parseJson<{ relativeUrl?: string }>(r.text, 'the next step').relativeUrl;
+}
+
+export function parseChooseProducts(html: string): ChooseProductsConfig | undefined {
+  const m = html.match(/id="app"\s+data-config='([A-Za-z0-9+/=]+)'/);
+  if (!m) return undefined;
+  try {
+    return JSON.parse(Buffer.from(m[1]!, 'base64').toString('utf8')) as ChooseProductsConfig;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The free package, if DBA offers one. Never returns a paid one. */
+export function freePackage(cfg: ChooseProductsConfig): PackageChoice | undefined {
+  const choices = cfg.props?.choices ?? [];
+  return (
+    choices.find((c) => c.externalId === 'recommerce-basic' && (c.price?.rawActual ?? 0) === 0) ??
+    choices.find((c) => c.price?.rawActual === 0)
+  );
+}
+
+export type PackageResult = { status: 'ordered' | 'already'; name: string } | { status: 'none'; offered: string[] };
+
+export async function chooseFreePackage(http: Http, id: string): Promise<PackageResult> {
+  const page = await http.authed('GET', `/recommerce/choose-products?adId=${id}&funnel=recommerce`, { accept: 'text/html' });
+  const cfg = page.status === 200 ? parseChooseProducts(page.text) : undefined;
+  if (!cfg) throw new DbaError('Could not read DBA\'s package page (it may have changed).');
+  if (cfg.props?.purchasedChoice) return { status: 'already', name: cfg.props.purchasedChoice.heading ?? 'package' };
+  const free = freePackage(cfg);
+  if (!free) return { status: 'none', offered: (cfg.props?.choices ?? []).map((c) => `${c.heading} (${c.price?.actual})`) };
+  const token = cfg.props?.csrfToken;
+  if (!token) throw new DbaError('No security token on DBA\'s package page.');
+  const q = new URLSearchParams({ adId: id, productSpecificationUrns: free.specificationUrn });
+  const r = await http.authed('POST', `/recommerce/choose-products/api/ordernow?${q}`, {
+    headers: { 'x-csrf-token': token, referer: `https://www.dba.dk/recommerce/choose-products?adId=${id}&funnel=recommerce` },
+  });
+  if (r.status < 200 || r.status >= 300) throw new DbaError(`DBA did not take the free package (${r.status}).`, r.status);
+  return { status: 'ordered', name: free.heading ?? 'Basis' };
 }

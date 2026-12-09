@@ -21,13 +21,17 @@ import {
 } from '../account.js';
 import {
   applyDraft,
+  chooseFreePackage,
+  expandImagePaths,
   formFields,
   MAX_IMAGES,
   newDraft,
+  nextStepAfterDelivery,
   publishDraft,
   renderDraft,
   renderFields,
   saveDraft,
+  setPickupOnly,
   uploadImages,
   validateDraft,
 } from '../create.js';
@@ -158,7 +162,7 @@ export function registerWriteTools(server: McpServer, http: Http): void {
           .array(z.string())
           .max(MAX_IMAGES)
           .optional()
-          .describe('Absolute paths of local image files, in display order; replaces the draft\'s images'),
+          .describe('Absolute paths of local image files or folders (all images in a folder, by name), in display order; replaces the draft\'s images'),
         postalcode: z.string().regex(/^\d{4}$/).optional().describe('Where you sell from; default is your profile\'s'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -173,7 +177,7 @@ export function registerWriteTools(server: McpServer, http: Http): void {
         } else {
           id = await newDraft(http);
         }
-        const uploaded = images?.length ? await uploadImages(http, id, images) : undefined;
+        const uploaded = images?.length ? await uploadImages(http, id, await expandImagePaths(images)) : undefined;
         const current = (await validateDraft(http, id)).item;
         const data = applyDraft(current.data, input);
         if (uploaded) data.image = uploaded;
@@ -206,7 +210,9 @@ export function registerWriteTools(server: McpServer, http: Http): void {
     {
       title: 'Publish my DBA draft',
       description:
-        'Publish a draft made with dba_draft_ad, exactly as it is stored, so it goes live on DBA. Without confirm it only shows the draft and DBA\'s check. ' +
+        'Publish a draft made with dba_draft_ad, exactly as it is stored, so it goes live on DBA. ' +
+        'It takes DBA\'s whole flow: the commit, delivery (pick-up only, "Jeg kan ikke sende varen"; DBA shipping is not supported yet) ' +
+        'and the free Basis package. It never buys a paid package or extra. Without confirm it only shows the draft and DBA\'s check. ' +
         CONFIRM_NOTE,
       inputSchema: {
         draft: z.string().describe('Draft id'),
@@ -222,18 +228,48 @@ export function registerWriteTools(server: McpServer, http: Http): void {
         const { item, violations } = await validateDraft(http, id);
         if (violations.length) return ok(`Not ready, DBA needs these fixed first (use dba_draft_ad):\n${renderViolations(violations)}`);
         if (!confirm) {
-          return ok(['PREVIEW, nothing published. This goes live on DBA:', '', renderDraft(id, item.data), '', CONFIRM_NOTE].join('\n'));
+          return ok(
+            [
+              'PREVIEW, nothing published. This goes live on DBA:',
+              '',
+              renderDraft(id, item.data),
+              '',
+              'Delivery: pick-up only (no DBA shipping). Package: free Basis (0 kr), no paid extras.',
+              CONFIRM_NOTE,
+            ].join('\n'),
+          );
         }
         const res = await publishDraft(http, id);
         if (!res.published) return ok(`DBA did not publish it:\n${renderViolations(res.violations)}`);
-        const after = await getMyAd(http, id).catch(() => undefined);
+        const steps: string[] = ['Committed the draft.'];
+        let after = await getMyAd(http, id).catch(() => undefined);
+        if (!after || after.state.type === 'DRAFT') {
+          await setPickupOnly(http, id);
+          steps.push('Delivery set to pick-up only.');
+          const next = await nextStepAfterDelivery(http, id);
+          if (next && /choose-products/.test(next)) {
+            const pkg = await chooseFreePackage(http, id);
+            if (pkg.status === 'none') {
+              return ok(
+                [
+                  ...steps,
+                  `NOT LIVE: DBA offers no free package for this ad (${pkg.offered.join(', ') || 'none listed'}). Nothing was bought.`,
+                  `Finish it on dba.dk if you want: https://www.dba.dk/recommerce/choose-products?adId=${id}&funnel=recommerce`,
+                ].join('\n'),
+              );
+            }
+            steps.push(pkg.status === 'ordered' ? `Chose the free ${pkg.name} package (0 kr).` : `Package already chosen: ${pkg.name}.`);
+          }
+          after = await getMyAd(http, id).catch(() => undefined);
+        }
+        const live = after && after.state.type !== 'DRAFT';
         return ok(
           [
-            after?.state.type === 'DRAFT'
-              ? `DBA accepted it, but the ad is still a draft. It may need a step on dba.dk: ${res.redirectUrl ?? `https://www.dba.dk/recommerce/create/${id}`}`
-              : `Published: "${res.data.title}" (${id}).`,
+            ...steps,
+            live
+              ? `Published: "${res.data.title}" (${id}). ${after!.state.type === 'PENDING' ? 'DBA is reviewing it (Under gennemgang); that usually takes minutes.' : ''}`.trim()
+              : `NOT LIVE YET: the ad is still a draft. Finish it on dba.dk: https://www.dba.dk/recommerce/create/${id}`,
             after ? renderSummary(after) : undefined,
-            res.redirectUrl && after?.state.type !== 'DRAFT' ? `DBA's next page (extras, optional): ${res.redirectUrl}` : undefined,
           ]
             .filter(Boolean)
             .join('\n'),

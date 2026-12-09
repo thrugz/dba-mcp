@@ -6,7 +6,8 @@ import { dirname, join } from 'node:path';
 import { parseItem, parseItemId } from '../src/item.js';
 import { buildSearchParams, categoryParam, flattenFilter, isPlaceholderPrice, toListing } from '../src/search.js';
 import { danishStampToDisplay, formatDate, formatPrice } from '../src/format.js';
-import { priceStats } from '../src/price.js';
+import { filterComparable, priceStats } from '../src/price.js';
+import { sellPromptText } from '../src/prompts.js';
 import { Http, toDbaUrl } from '../src/http.js';
 
 // Compiled to build-test/test/*.js; fixtures stay in the source tree.
@@ -130,4 +131,26 @@ test('http client refuses non-DBA hosts and sends polite requests', async () => 
   assert.deepEqual(await http.getJson('/x'), { a: 1 });
   await http.getJson('/x'); // cached
   assert.equal(calls.length, 1);
+});
+
+test('price check keeps only comparable listings', () => {
+  const ls = [
+    { title: 'Apple Watch Series 5 44mm GPS' },
+    { title: 'Apple watch series 5, 44 mm, space grey' },
+    { title: 'Rem til Apple Watch Series 5 44mm' },
+    { title: 'Apple Watch Series 6 44mm' },
+    { title: 'Apple Watch Series 5 40mm' },
+    { title: 'Cover til apple watch 5' },
+  ];
+  const r = filterComparable(ls, { mustContain: ['series 5'], exclude: ['40mm'], dropAccessories: true });
+  assert.deepEqual(r.kept.map((l) => l.title), ['Apple Watch Series 5 44mm GPS', 'Apple watch series 5, 44 mm, space grey']);
+  assert.equal(r.dropped, 4);
+  assert.equal(filterComparable(ls, {}).kept.length, 6);
+});
+
+test('the sell prompt follows the safe flow', () => {
+  const t = sellPromptText('Apple Watch', '/Users/x/Pictures/watch');
+  assert.match(t, /dba_price_check with mustContain/);
+  assert.match(t, /only after I say yes/);
+  assert.match(sellPromptText('x', undefined, false), /Writing is off/);
 });

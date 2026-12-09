@@ -49,3 +49,38 @@ export function renderStats(s: PriceStats): string {
     'These are asking prices, not sale prices; items that sell fast are under-represented.',
   ].join('\n');
 }
+
+/** Words that mark a listing as an accessory or spare part rather than the item itself. */
+export const ACCESSORY_WORDS = [
+  'rem', 'remme', 'strap', 'armbånd', 'cover', 'covers', 'etui', 'case', 'taske', 'sleeve', 'oplader', 'lader', 'kabel',
+  'skærmbeskyttelse', 'beskyttelsesglas', 'panserglas', 'beskyttelse', 'holder', 'stativ', 'dock', 'adapter', 'reservedel',
+  'reservedele', 'defekt', 'kasse', 'æske', 'tom æske', 'byttes', 'købes', 'søges',
+];
+
+function norm(s: string): string {
+  return s.toLowerCase().normalize('NFC');
+}
+
+function words(s: string): string[] {
+  return norm(s).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+export interface ComparableFilter {
+  mustContain?: string[];
+  exclude?: string[];
+  dropAccessories?: boolean;
+}
+
+/** Keep listings that are the same kind of item: every mustContain term in the title, no excluded word. */
+export function filterComparable<T extends { title: string }>(listings: T[], f: ComparableFilter): { kept: T[]; dropped: number } {
+  const must = (f.mustContain ?? []).map(norm).filter(Boolean);
+  const excl = new Set([...(f.exclude ?? []).map(norm), ...(f.dropAccessories ? ACCESSORY_WORDS : [])]);
+  const kept = listings.filter((l) => {
+    const t = norm(l.title);
+    const w = words(l.title);
+    if (must.some((m) => (m.includes(' ') ? !t.includes(m) : !w.includes(m) && !t.includes(m)))) return false;
+    for (const x of excl) if (x.includes(' ') ? t.includes(x) : w.includes(x)) return false;
+    return true;
+  });
+  return { kept, dropped: listings.length - kept.length };
+}
