@@ -133,12 +133,20 @@ export async function csrfToken(http: Http): Promise<string> {
 }
 
 /** Friendly action names and the DBA action names they map to, in order of preference. */
+// Mapped 09/12 2026 from /my-items/api/summary. What DBA offers per state:
+//   active (mode PLAY): DISPOSE (PUT /items/<id>/dispose-and-pause), PAUSE (PUT /items/<id>/pause),
+//                       EDIT, OBJECT_PAGE, STATISTICS, DELETE (DELETE /items/<id>)
+//   sold (DISPOSED):    UNDISPOSE (DELETE /items/<id>/undispose-and-play), EDIT, OBJECT_PAGE, STATISTICS, DELETE
+//   expired:            DISPOSE, EDIT, OBJECT_PAGE, STATISTICS, DELETE (no renew action; DBA renews via the editor)
+//   draft:              EDIT ("Færdiggør annonce"), DELETE
+// The action that shows a hidden ad again has not been seen yet; the names below are DBA's likely ones,
+// and dba_ad_action lists what DBA actually offers when none of them match.
 export const ACTIONS: Record<string, { names: string[]; describe: string }> = {
   sold: { names: ['DISPOSE'], describe: 'mark as sold (it leaves search and moves to "Afsluttet")' },
+  unsold: { names: ['UNDISPOSE'], describe: 'undo "sold": the ad goes back in search' },
   hide: { names: ['PAUSE'], describe: 'hide from search results (can be shown again)' },
-  unhide: { names: ['UNPAUSE', 'RESUME', 'PLAY', 'ACTIVATE', 'REACTIVATE'], describe: 'show in search results again' },
+  unhide: { names: ['PLAY', 'UNPAUSE', 'RESUME'], describe: 'show in search results again' },
   delete: { names: ['DELETE'], describe: 'delete the ad permanently' },
-  republish: { names: ['REPUBLISH', 'RENEW', 'REACTIVATE', 'PUBLISH'], describe: 'publish an expired or ended ad again' },
 };
 
 export function pickAction(ad: AdSummary, wanted: string): AdAction | undefined {

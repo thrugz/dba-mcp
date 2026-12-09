@@ -4,7 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { Http } from '../http.js';
 import { getItem, renderItem } from '../item.js';
-import { priceStats, renderStats } from '../price.js';
+import { filterComparable, priceStats, renderStats } from '../price.js';
 import { CONDITIONS, SELLERS, SORTS, TRADE_TYPES, flattenFilter, renderListing, search, SearchInput } from '../search.js';
 import { ok, fail } from './result.js';
 
@@ -117,12 +117,22 @@ export function registerReadTools(server: McpServer, http: Http): void {
         ...searchShape,
         query: z.string().describe('What the item is, e.g. "Bugaboo Fox 3"'),
         pages: z.number().int().min(1).max(3).optional().describe('Result pages to sample (about 50 each), default 1'),
+        mustContain: z
+          .array(z.string().min(1).max(40))
+          .max(8)
+          .optional()
+          .describe('Words every compared title must contain, e.g. ["series 5", "44"] to leave out other models and sizes'),
+        exclude: z.array(z.string().min(1).max(40)).max(20).optional().describe('Leave out titles with any of these words, e.g. ["40mm"]'),
+        dropAccessories: z
+          .boolean()
+          .optional()
+          .describe('Leave out straps, covers, chargers, empty boxes, wanted ads and similar (default true)'),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async (args) => {
       try {
-        const { pages = 1, ...input } = args;
+        const { pages = 1, mustContain, exclude, dropAccessories = true, ...input } = args;
         const all = [];
         let total = 0;
         let webUrl = '';
@@ -133,12 +143,13 @@ export function registerReadTools(server: McpServer, http: Http): void {
           all.push(...r.listings);
           if (page >= r.lastPage) break;
         }
-        const stats = priceStats(all);
-        if (!stats) return ok(`No priced listings found (${total} results). Try a broader query.`);
-        const examples = all.filter((l) => l.priceAmount && l.priceAmount >= stats.p25 && l.priceAmount <= stats.p75).slice(0, 8);
+        const { kept, dropped } = filterComparable(all, { mustContain, exclude, dropAccessories });
+        const stats = priceStats(kept);
+        if (!stats) return ok(`No priced comparable listings (${total} results, ${dropped} left out as accessories or other models). Loosen mustContain or exclude.`);
+        const examples = kept.filter((l) => l.priceAmount && l.priceAmount >= stats.p25 && l.priceAmount <= stats.p75).slice(0, 8);
         return ok(
           [
-            `${total.toLocaleString('da-DK')} matching listings, sampled ${all.length}.`,
+            `${total.toLocaleString('da-DK')} matching listings, sampled ${all.length}, compared ${kept.length}${dropped ? ` (${dropped} left out as accessories or other models)` : ''}.`,
             renderStats(stats),
             '',
             'Examples around the median:',

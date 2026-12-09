@@ -21,13 +21,23 @@ import {
 } from '../account.js';
 import {
   applyDraft,
+  chooseFreePackage,
+  expandImagePaths,
   formFields,
   MAX_IMAGES,
   newDraft,
+  nextStepAfterDelivery,
   publishDraft,
   renderDraft,
   renderFields,
   saveDraft,
+  setPickupOnly,
+  setShipping,
+  deliveryPage,
+  missingShippingDetails,
+  PACKAGE_SIZES,
+  PACKAGE_SIZE_TEXT,
+  SellerAddress,
   uploadImages,
   validateDraft,
 } from '../create.js';
@@ -44,7 +54,7 @@ export function registerWriteTools(server: McpServer, http: Http): void {
     {
       title: 'Change the status of my DBA ad',
       description:
-        'Mark one of the user\'s own ads as sold, hide it from search, show it again, republish it, or delete it. ' +
+        'Mark one of the user\'s own ads as sold, undo sold, hide it from search, show it again, or delete it. ' +
         'Without confirm it only previews. ' +
         CONFIRM_NOTE,
       inputSchema: {
@@ -158,7 +168,7 @@ export function registerWriteTools(server: McpServer, http: Http): void {
           .array(z.string())
           .max(MAX_IMAGES)
           .optional()
-          .describe('Absolute paths of local image files, in display order; replaces the draft\'s images'),
+          .describe('Absolute paths of local image files or folders (all images in a folder, by name), in display order; replaces the draft\'s images'),
         postalcode: z.string().regex(/^\d{4}$/).optional().describe('Where you sell from; default is your profile\'s'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -173,7 +183,7 @@ export function registerWriteTools(server: McpServer, http: Http): void {
         } else {
           id = await newDraft(http);
         }
-        const uploaded = images?.length ? await uploadImages(http, id, images) : undefined;
+        const uploaded = images?.length ? await uploadImages(http, id, await expandImagePaths(images)) : undefined;
         const current = (await validateDraft(http, id)).item;
         const data = applyDraft(current.data, input);
         if (uploaded) data.image = uploaded;
@@ -206,34 +216,103 @@ export function registerWriteTools(server: McpServer, http: Http): void {
     {
       title: 'Publish my DBA draft',
       description:
-        'Publish a draft made with dba_draft_ad, exactly as it is stored, so it goes live on DBA. Without confirm it only shows the draft and DBA\'s check. ' +
+        'Publish a draft made with dba_draft_ad, exactly as it is stored, so it goes live on DBA. ' +
+        'It takes DBA\'s whole flow: the commit, delivery and the free Basis package. Delivery is pick-up only by default ' +
+        '("Jeg kan ikke sende varen"); with shipping set it uses DBA shipping (Fiks færdig) with the user\'s saved name, phone and address, ' +
+        'and the buyer pays the freight. It never buys a paid package or extra. Without confirm it only shows the draft, DBA\'s check ' +
+        'and the delivery choice. ' +
         CONFIRM_NOTE,
       inputSchema: {
         draft: z.string().describe('Draft id'),
+        shipping: z
+          .object({
+            size: z.enum(PACKAGE_SIZES).describe(Object.entries(PACKAGE_SIZE_TEXT).map(([k, v]) => `${k} = ${v}`).join('; ')),
+            buyNow: z.boolean().optional().describe('true (default): fixed price or bids ("Fast pris eller modtag bud"); false: bids only'),
+            sellerPaysShipping: z.boolean().optional().describe('Seller pays the freight, taken off the sale price. Only if the user asks.'),
+            alsoPickup: z.boolean().optional().describe('Also allow pick-up / direct deals. Default false.'),
+          })
+          .optional()
+          .describe('Leave out for pick-up only. Set to send with DBA shipping (Fiks færdig).'),
         confirm: z.boolean().optional(),
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    async ({ draft, confirm }) => {
+    async ({ draft, shipping, confirm }) => {
       try {
         const id = parseItemId(draft);
         const ad = await getMyAd(http, id);
         if (ad.state.type !== 'DRAFT') return ok(`Ad ${id} is not a draft (it is ${ad.state.label}). Nothing to publish.`);
         const { item, violations } = await validateDraft(http, id);
         if (violations.length) return ok(`Not ready, DBA needs these fixed first (use dba_draft_ad):\n${renderViolations(violations)}`);
+        if (shipping && (item.data as { giveaway?: unknown }).giveaway) return ok('A giveaway cannot use DBA shipping. Publish it pick-up only.');
+        let deliveryText = 'Delivery: pick-up only (no DBA shipping).';
+        let sender: SellerAddress | undefined;
+        if (shipping) {
+          const page = await deliveryPage(http, id).catch(() => undefined);
+          sender = page?.address;
+          const missing = missingShippingDetails(sender);
+          if (missing.length) {
+            return ok(`DBA shipping needs your ${missing.join(', ')}, and DBA has none saved. Add them once on dba.dk, or publish pick-up only.`);
+          }
+          deliveryText = [
+            `Delivery: DBA shipping (Fiks færdig), package ${PACKAGE_SIZE_TEXT[shipping.size]}.`,
+            `Selling: ${shipping.buyNow === false ? 'bids only (Modtag kun bud)' : 'fixed price or bids (Køb nu)'}.`,
+            shipping.sellerPaysShipping ? 'You pay the freight: it is taken off the sale price.' : 'The buyer pays the freight.',
+            shipping.alsoPickup ? 'Pick-up is also allowed.' : undefined,
+            'Sent from your saved DBA address; the buyer sees your name and address after buying.',
+          ]
+            .filter(Boolean)
+            .join(' ');
+        }
         if (!confirm) {
-          return ok(['PREVIEW, nothing published. This goes live on DBA:', '', renderDraft(id, item.data), '', CONFIRM_NOTE].join('\n'));
+          return ok(
+            [
+              'PREVIEW, nothing published. This goes live on DBA:',
+              '',
+              renderDraft(id, item.data),
+              '',
+              deliveryText,
+              'Package: free Basis (0 kr), no paid extras.',
+              CONFIRM_NOTE,
+            ].join('\n'),
+          );
         }
         const res = await publishDraft(http, id);
         if (!res.published) return ok(`DBA did not publish it:\n${renderViolations(res.violations)}`);
-        const after = await getMyAd(http, id).catch(() => undefined);
+        const steps: string[] = ['Committed the draft.'];
+        let after = await getMyAd(http, id).catch(() => undefined);
+        if (!after || after.state.type === 'DRAFT') {
+          if (shipping && sender) {
+            await setShipping(http, id, shipping, sender);
+            steps.push(`Delivery set to DBA shipping (${shipping.size}).`);
+          } else {
+            await setPickupOnly(http, id);
+            steps.push('Delivery set to pick-up only.');
+          }
+          const next = await nextStepAfterDelivery(http, id);
+          if (next && /choose-products/.test(next)) {
+            const pkg = await chooseFreePackage(http, id);
+            if (pkg.status === 'none') {
+              return ok(
+                [
+                  ...steps,
+                  `NOT LIVE: DBA offers no free package for this ad (${pkg.offered.join(', ') || 'none listed'}). Nothing was bought.`,
+                  `Finish it on dba.dk if you want: https://www.dba.dk/recommerce/choose-products?adId=${id}&funnel=recommerce`,
+                ].join('\n'),
+              );
+            }
+            steps.push(pkg.status === 'ordered' ? `Chose the free ${pkg.name} package (0 kr).` : `Package already chosen: ${pkg.name}.`);
+          }
+          after = await getMyAd(http, id).catch(() => undefined);
+        }
+        const live = after && after.state.type !== 'DRAFT';
         return ok(
           [
-            after?.state.type === 'DRAFT'
-              ? `DBA accepted it, but the ad is still a draft. It may need a step on dba.dk: ${res.redirectUrl ?? `https://www.dba.dk/recommerce/create/${id}`}`
-              : `Published: "${res.data.title}" (${id}).`,
+            ...steps,
+            live
+              ? `Published: "${res.data.title}" (${id}). ${after!.state.type === 'PENDING' ? 'DBA is reviewing it (Under gennemgang); that usually takes minutes.' : ''}`.trim()
+              : `NOT LIVE YET: the ad is still a draft. Finish it on dba.dk: https://www.dba.dk/recommerce/create/${id}`,
             after ? renderSummary(after) : undefined,
-            res.redirectUrl && after?.state.type !== 'DRAFT' ? `DBA's next page (extras, optional): ${res.redirectUrl}` : undefined,
           ]
             .filter(Boolean)
             .join('\n'),

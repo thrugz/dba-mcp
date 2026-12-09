@@ -4,7 +4,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { saveEdit } from '../src/account.js';
-import { applyDraft, editorCategory, newDraft, parseFormFields, publishDraft, renderDraft, uploadImages } from '../src/create.js';
+import { applyDraft, chooseFreePackage, deliveryPage, missingShippingDetails, setShipping, editorCategory, expandImagePaths, freePackage, newDraft, parseChooseProducts, parseFormFields, publishDraft, renderDraft, setPickupOnly, uploadImages } from '../src/create.js';
 import { Http, SessionProvider } from '../src/http.js';
 
 const session: SessionProvider = { cookieHeader: async () => 'sid=1', onSetCookie: async () => undefined };
@@ -91,4 +91,88 @@ test('category fields are read from the editor page', () => {
   const text = renderDraft(DRAFT, { title: 'Laptop', price: { price_amount: 1900 }, laptops_brand: 631, condition: 3 }, f);
   assert.match(text, /Details: laptops_brand: Apple \| condition: Brugt - men i god stand/);
   assert.match(text, /Price: 1\.900 kr\./);
+});
+
+test('delivery is set to pick-up only and only the free package is ordered', async () => {
+  const cfg = {
+    props: {
+      csrfToken: 'tok',
+      choices: [
+        { heading: 'Basis', externalId: 'recommerce-basic', specificationUrn: 'urn:product:package-specification:1', price: { actual: 'Gratis', rawActual: 0 } },
+        { heading: 'Plus', externalId: 'recommerce-plus', specificationUrn: 'urn:product:package-specification:2', price: { actual: '45 kr.', rawActual: 45 } },
+      ],
+    },
+  };
+  const html = `<div id="app" data-config='${Buffer.from(JSON.stringify(cfg)).toString('base64')}'></div>`;
+  assert.equal(parseChooseProducts(html)?.props?.csrfToken, 'tok');
+  assert.equal(freePackage(cfg)?.heading, 'Basis');
+  assert.equal(freePackage({ props: { choices: [cfg.props.choices[1]!] } }), undefined);
+
+  const calls: { url: string; method: string; headers: Record<string, string>; body?: unknown }[] = [];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    calls.push({ url, method: String(init.method), headers: init.headers as Record<string, string>, body: init.body });
+    if (url.includes('/api/delivery?')) return Response.json({});
+    if (url.includes('/choose-products?')) return new Response(html, { status: 200 });
+    if (url.includes('/ordernow')) return Response.json({ orderId: 1 });
+    return new Response('nope', { status: 500 });
+  }) as unknown as typeof fetch;
+  const http = new Http({ minGapMs: 0, fetchImpl, session });
+  await setPickupOnly(http, DRAFT);
+  assert.deepEqual(JSON.parse(calls[0]!.body as string), { meetup: true, shipping: false });
+  assert.match(calls[0]!.url, /\/recommerce\/delivery\/api\/delivery\?finnkode=10000003$/);
+  const res = await chooseFreePackage(http, DRAFT);
+  assert.deepEqual(res, { status: 'ordered', name: 'Basis' });
+  const order = calls.find((c) => c.url.includes('/ordernow'))!;
+  assert.equal(order.method, 'POST');
+  assert.equal(order.headers['x-csrf-token'], 'tok');
+  assert.match(decodeURIComponent(order.url), /productSpecificationUrns=urn:product:package-specification:1$/);
+});
+
+test('image folders expand to their images, sorted by name', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dba-dir-'));
+  for (const n of ['b.jpg', 'a10.png', 'a2.jpg', 'notes.txt', '.hidden.jpg']) await writeFile(join(dir, n), 'x');
+  const out = await expandImagePaths([dir]);
+  assert.deepEqual(out.map((p) => p.slice(dir.length + 1)), ['a2.jpg', 'a10.png', 'b.jpg']);
+  await assert.rejects(expandImagePaths(['rel/dir']), /absolute/);
+});
+
+test('DBA shipping reads the saved sender from the delivery page and posts the full shippingInfo', async () => {
+  const sender = { name: 'Test Person', phoneNumber: '11223344', address: 'Testvej 1', streetName: '', streetNo: '', houseType: '', floorNo: 0, floorType: '', flatNo: 0, deliveryPointId: 0, postalCode: '2000', city: 'Testby' };
+  const props = {
+    uiText: {
+      context: { adId: Number(DRAFT), shipping: true },
+      sections: { shipping: { address: sender, providers: { options: [{ name: 'BRING', product: 'BRING_PACK', title: 'Bring', text: 'Køber betaler 29,90 kr. for fragt.' }] } } },
+    },
+  };
+  const attr = JSON.stringify(props).replace(/&/g, '&amp;').replace(/'/g, '&#39;');
+  const html = `<main id="tjt-ad-delivery-layout" data-props='${attr}'></main>`;
+  const calls: { url: string; method: string; body?: unknown }[] = [];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    calls.push({ url, method: String(init.method), body: init.body });
+    if (url.includes(`/recommerce/delivery/${DRAFT}?`)) return new Response(html, { status: 200 });
+    if (url.includes('/api/delivery?')) return Response.json({});
+    return new Response('nope', { status: 500 });
+  }) as unknown as typeof fetch;
+  const http = new Http({ minGapMs: 0, fetchImpl, session });
+  const page = await deliveryPage(http, DRAFT);
+  assert.equal(page.address?.city, 'Testby');
+  assert.equal(page.carriers[0]?.product, 'BRING_PACK');
+  assert.deepEqual(missingShippingDetails(page.address), []);
+  assert.deepEqual(missingShippingDetails({ name: 'X' }), ['mobile number', 'street address', 'postal code', 'city']);
+
+  await setShipping(http, DRAFT, { size: 'SMALL' }, page.address!);
+  const post = calls.find((c) => c.method === 'POST')!;
+  assert.match(post.url, /\/recommerce\/delivery\/api\/delivery\?finnkode=10000003$/);
+  const body = JSON.parse(post.body as string);
+  assert.deepEqual(
+    { meetup: body.meetup, shipping: body.shipping, sellerPaysShipping: body.sellerPaysShipping, buyNow: body.buyNow },
+    { meetup: false, shipping: true, sellerPaysShipping: false, buyNow: true },
+  );
+  assert.deepEqual(Object.keys(body.shippingInfo), [
+    'size', 'address', 'streetName', 'streetNo', 'city', 'postalCode', 'floorType', 'floorNo', 'flatNo', 'houseType', 'deliveryPointId', 'hasHousehold', 'saveAddress', 'name', 'phoneNumber',
+  ]);
+  assert.equal(body.shippingInfo.size, 'SMALL');
+  assert.equal(body.shippingInfo.postalCode, '2000');
+
+  await assert.rejects(setShipping(http, DRAFT, { size: 'SMALL' }, { name: 'X' }), /needs your mobile number/);
 });

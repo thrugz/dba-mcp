@@ -13,8 +13,8 @@
  * A draft is only visible to the user (My items, "Kladde") until it is published.
  */
 
-import { readFile, stat } from 'node:fs/promises';
-import { basename, extname, isAbsolute } from 'node:path';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { basename, extname, isAbsolute, join } from 'node:path';
 import * as cheerio from 'cheerio';
 import { EditorItem, getEditorItem, parseJson, Violation } from './account.js';
 import { formatPrice } from './format.js';
@@ -111,6 +111,25 @@ export async function validateDraft(http: Http, id: string): Promise<{ item: Edi
   });
   if (r.status < 200 || r.status >= 300) throw new DbaError(`DBA could not check the draft (${r.status}).`, r.status);
   return { item, violations: parseJson<{ violations?: Violation[] }>(r.text, 'the draft check').violations ?? [] };
+}
+
+/** Expand folders to the image files in them (sorted by name); files stay in the order given. */
+export async function expandImagePaths(paths: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const p of paths) {
+    if (!isAbsolute(p)) throw new DbaError(`Image path must be absolute: ${p}`);
+    const s = await stat(p).catch(() => undefined);
+    if (!s) throw new DbaError(`Image not found: ${p}`);
+    if (s.isDirectory()) {
+      const names = (await readdir(p))
+        .filter((n) => !n.startsWith('.') && IMAGE_TYPES[extname(n).toLowerCase()])
+        .sort((a, b) => a.localeCompare(b, 'da', { numeric: true }));
+      if (names.length === 0) throw new DbaError(`No images (jpg, png, gif, webp, heic, avif) in ${p}`);
+      out.push(...names.map((n) => join(p, n)));
+    } else out.push(p);
+  }
+  if (out.length > MAX_IMAGES) throw new DbaError(`At most ${MAX_IMAGES} images (found ${out.length}).`);
+  return out;
 }
 
 /** Upload local image files to a draft. Returns the image entries in the order given. */
@@ -212,4 +231,206 @@ export async function publishDraft(http: Http, id: string) {
   const item = await getEditorItem(http, id);
   const r = await putDraft(http, id, item.etag, item.data, true);
   return { published: r.ok, violations: r.violations, redirectUrl: r.res.redirectUrl, data: item.data };
+}
+
+/*
+ * After the commit, DBA's web app takes a new ad through two more pages before it is live
+ * (mapped 09/12 2026 on a real ad):
+ *
+ * 1. Delivery ("Fiks færdig fragt og betaling", /recommerce/delivery/<id>):
+ *    POST /recommerce/delivery/api/delivery?finnkode=<id> with JSON {meetup: true, shipping: false}
+ *    for pick-up only ("Jeg kan ikke sende varen"). DBA shipping ("Fiks færdig", mapped 09/12 2026 on a
+ *    throwaway draft) sends {meetup, shipping: true, sellerPaysShipping, buyNow, shippingInfo: {size,
+ *    address, streetName, streetNo, city, postalCode, floorType, floorNo, flatNo, houseType,
+ *    deliveryPointId, hasHousehold, saveAddress, name, phoneNumber}}. size is XSMALL..XLARGE. The
+ *    seller's saved name, phone and address come from the delivery page itself: <main
+ *    id="tjt-ad-delivery-layout" data-props='{json}'>, uiText.sections.shipping.address, next to the
+ *    carriers (providers.options: DAO, Bring, PostNord with the buyer's price for the current size).
+ *    GET /recommerce/delivery/api/redirect/shipping/next/<id> then gives {relativeUrl} of the next page.
+ * 2. Package (/recommerce/choose-products?adId=<id>): the page embeds its data as base64 JSON in
+ *    <div id="app" data-config='...'>: props.csrfToken, props.choices (packages, each with
+ *    externalId, specificationUrn, price.rawActual) and props.purchasedChoice once one is chosen.
+ *    POST /recommerce/choose-products/api/ordernow?adId=<id>&productSpecificationUrns=<urn> with
+ *    header x-csrf-token orders it. Only the free package ("recommerce-basic", 0 kr) is ever ordered here.
+ */
+
+export interface PackageChoice {
+  heading?: string;
+  externalId?: string;
+  specificationUrn: string;
+  purchasable?: boolean;
+  price?: { actual?: string; rawActual?: number };
+  upsellChoices?: PackageChoice[];
+}
+export interface ChooseProductsConfig {
+  props?: { csrfToken?: string; choices?: PackageChoice[]; purchasedChoice?: PackageChoice | null };
+}
+
+export async function setPickupOnly(http: Http, id: string): Promise<void> {
+  const r = await http.authed('POST', `/recommerce/delivery/api/delivery?finnkode=${id}`, {
+    body: JSON.stringify({ meetup: true, shipping: false }),
+    headers: { referer: `https://www.dba.dk/recommerce/delivery/${id}?editMode=false` },
+  });
+  if (r.status < 200 || r.status >= 300) throw new DbaError(`DBA did not take the delivery choice (${r.status}).`, r.status);
+}
+
+export const PACKAGE_SIZES = ['XSMALL', 'SMALL', 'MEDIUM', 'LARGE', 'XLARGE'] as const;
+export type PackageSize = (typeof PACKAGE_SIZES)[number];
+export const PACKAGE_SIZE_TEXT: Record<PackageSize, string> = {
+  XSMALL: 'Ekstra lille: up to 3 kg, 45 x 30 x 15 cm',
+  SMALL: 'Lille: up to 5 kg, 50 x 40 x 20 cm',
+  MEDIUM: 'Mellem: up to 10 kg, 50 x 40 x 20 cm',
+  LARGE: 'Stor: up to 15 kg, 80 x 50 x 30 cm',
+  XLARGE: 'Ekstra stor: up to 20 kg, 100 x 50 x 40 cm',
+};
+
+export interface ShippingOptions {
+  size: PackageSize;
+  /** "Fast pris eller modtag bud" (true, DBA's default) or "Modtag kun bud" (false). */
+  buyNow?: boolean;
+  /** "Betal fragten for køber": the shipping is taken off the sale price. Off unless asked for. */
+  sellerPaysShipping?: boolean;
+  /** Also allow pick-up / direct deals next to DBA shipping. */
+  alsoPickup?: boolean;
+}
+
+export interface SellerAddress {
+  name?: string;
+  phoneNumber?: string;
+  address?: string;
+  streetName?: string;
+  streetNo?: string;
+  houseType?: string;
+  floorNo?: number;
+  floorType?: string;
+  flatNo?: number;
+  deliveryPointId?: number;
+  postalCode?: string;
+  city?: string;
+}
+export interface Carrier {
+  name?: string;
+  product?: string;
+  title?: string;
+  text?: string;
+}
+export interface DeliveryPage {
+  address?: SellerAddress;
+  carriers: Carrier[];
+  context?: Record<string, unknown>;
+}
+
+/** Read the seller's saved shipping details and the carriers from DBA's delivery page. */
+export function parseDeliveryPage(html: string): DeliveryPage | undefined {
+  const raw = cheerio.load(html)('main#tjt-ad-delivery-layout').attr('data-props');
+  if (!raw) return undefined;
+  try {
+    const props = JSON.parse(raw) as {
+      uiText?: { context?: Record<string, unknown>; sections?: { shipping?: { address?: SellerAddress; providers?: { options?: Carrier[] } } } };
+    };
+    const sh = props.uiText?.sections?.shipping;
+    return { address: sh?.address, carriers: sh?.providers?.options ?? [], context: props.uiText?.context };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function deliveryPage(http: Http, id: string): Promise<DeliveryPage> {
+  const r = await http.authed('GET', `/recommerce/delivery/${id}?editMode=false`, { accept: 'text/html' });
+  const page = r.status === 200 ? parseDeliveryPage(r.text) : undefined;
+  if (!page) throw new DbaError('Could not read DBA\'s delivery page (it may have changed).');
+  return page;
+}
+
+/** What is missing before DBA shipping can be used (DBA needs name, mobile number and full address). */
+export function missingShippingDetails(a: SellerAddress | undefined): string[] {
+  const need: [keyof SellerAddress, string][] = [
+    ['name', 'name'],
+    ['phoneNumber', 'mobile number'],
+    ['address', 'street address'],
+    ['postalCode', 'postal code'],
+    ['city', 'city'],
+  ];
+  return need.filter(([k]) => !String(a?.[k] ?? '').trim()).map(([, label]) => label);
+}
+
+export function shippingPayload(opts: ShippingOptions, a: SellerAddress) {
+  return {
+    meetup: opts.alsoPickup ?? false,
+    shipping: true,
+    sellerPaysShipping: opts.sellerPaysShipping ?? false,
+    buyNow: opts.buyNow ?? true,
+    shippingInfo: {
+      size: opts.size,
+      address: a.address ?? '',
+      streetName: a.streetName ?? '',
+      streetNo: a.streetNo ?? '',
+      city: a.city ?? '',
+      postalCode: a.postalCode ?? '',
+      floorType: a.floorType ?? '',
+      floorNo: a.floorNo ?? 0,
+      flatNo: a.flatNo ?? 0,
+      houseType: a.houseType ?? '',
+      deliveryPointId: a.deliveryPointId ?? 0,
+      hasHousehold: false,
+      saveAddress: true,
+      name: a.name ?? '',
+      phoneNumber: a.phoneNumber ?? '',
+    },
+  };
+}
+
+/** Turn on DBA shipping (Fiks færdig) with the seller's saved details. The buyer pays the freight. */
+export async function setShipping(http: Http, id: string, opts: ShippingOptions, address: SellerAddress): Promise<void> {
+  const missing = missingShippingDetails(address);
+  if (missing.length) throw new DbaError(`DBA shipping needs your ${missing.join(', ')}. Add them once on dba.dk, or sell pick-up only.`);
+  const r = await http.authed('POST', `/recommerce/delivery/api/delivery?finnkode=${id}`, {
+    body: JSON.stringify(shippingPayload(opts, address)),
+    headers: { referer: `https://www.dba.dk/recommerce/delivery/${id}?editMode=false` },
+  });
+  if (r.status < 200 || r.status >= 300) throw new DbaError(`DBA did not take the shipping choice (${r.status}).`, r.status);
+}
+
+export async function nextStepAfterDelivery(http: Http, id: string): Promise<string | undefined> {
+  const r = await http.authed('GET', `/recommerce/delivery/api/redirect/shipping/next/${id}`);
+  if (r.status !== 200) return undefined;
+  return parseJson<{ relativeUrl?: string }>(r.text, 'the next step').relativeUrl;
+}
+
+export function parseChooseProducts(html: string): ChooseProductsConfig | undefined {
+  const m = html.match(/id="app"\s+data-config='([A-Za-z0-9+/=]+)'/);
+  if (!m) return undefined;
+  try {
+    return JSON.parse(Buffer.from(m[1]!, 'base64').toString('utf8')) as ChooseProductsConfig;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The free package, if DBA offers one. Never returns a paid one. */
+export function freePackage(cfg: ChooseProductsConfig): PackageChoice | undefined {
+  const choices = cfg.props?.choices ?? [];
+  return (
+    choices.find((c) => c.externalId === 'recommerce-basic' && (c.price?.rawActual ?? 0) === 0) ??
+    choices.find((c) => c.price?.rawActual === 0)
+  );
+}
+
+export type PackageResult = { status: 'ordered' | 'already'; name: string } | { status: 'none'; offered: string[] };
+
+export async function chooseFreePackage(http: Http, id: string): Promise<PackageResult> {
+  const page = await http.authed('GET', `/recommerce/choose-products?adId=${id}&funnel=recommerce`, { accept: 'text/html' });
+  const cfg = page.status === 200 ? parseChooseProducts(page.text) : undefined;
+  if (!cfg) throw new DbaError('Could not read DBA\'s package page (it may have changed).');
+  if (cfg.props?.purchasedChoice) return { status: 'already', name: cfg.props.purchasedChoice.heading ?? 'package' };
+  const free = freePackage(cfg);
+  if (!free) return { status: 'none', offered: (cfg.props?.choices ?? []).map((c) => `${c.heading} (${c.price?.actual})`) };
+  const token = cfg.props?.csrfToken;
+  if (!token) throw new DbaError('No security token on DBA\'s package page.');
+  const q = new URLSearchParams({ adId: id, productSpecificationUrns: free.specificationUrn });
+  const r = await http.authed('POST', `/recommerce/choose-products/api/ordernow?${q}`, {
+    headers: { 'x-csrf-token': token, referer: `https://www.dba.dk/recommerce/choose-products?adId=${id}&funnel=recommerce` },
+  });
+  if (r.status < 200 || r.status >= 300) throw new DbaError(`DBA did not take the free package (${r.status}).`, r.status);
+  return { status: 'ordered', name: free.heading ?? 'Basis' };
 }
