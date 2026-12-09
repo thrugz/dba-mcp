@@ -56,7 +56,7 @@ For Claude Desktop, add the same command to `claude_desktop_config.json` under `
 | `dba_draft_ad` | Start or change a private draft of a new ad: title, description, price or give away, category, the category's own fields (brand, condition, ...), images from local files or a folder, postcode. Returns DBA's check and the fields with their allowed values (write, draft only) | yes |
 | `dba_publish_ad` | Publish a draft exactly as stored, through DBA's whole flow: delivery set to pick-up only, the free Basis package. Never buys a paid package or extra (write) | yes |
 
-Prompt: `sell_item` walks through a sale: questions, price check, category, Danish ad text, draft with photos, publish after your yes.
+Skill: [`skills/dba-sell`](skills/dba-sell/SKILL.md) is the full selling workflow for Claude: what are you selling, add photos (it reads them), researched price, Danish ad, draft, publish after your yes. Copy the folder to `~/.claude/skills/dba-sell` (Claude Code) or upload it as a skill in Claude. The same flow, shorter, is the MCP prompt `sell_item`: questions, price check, category, Danish ad text, draft with photos, publish after your yes.
 
 Write tools are registered only with `DBA_ENABLE_WRITE=1`. `dba_draft_ad` saves a private draft (only you see it, under Kladde; delete it with `dba_ad_action`). The others always preview first: without `confirm: true` they show exactly what will change or be sent (for edits, DBA's own validation runs as a dry run) and change nothing. The server tells the client to set `confirm` only after you said yes to that exact change.
 

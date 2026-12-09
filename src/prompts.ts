@@ -9,7 +9,7 @@ export function sellPromptText(item: string, photos?: string, writeEnabled = tru
     photos ? `Photos: ${photos}` : 'Ask me where the photos are on my computer (a folder is fine).',
     '',
     'Steps:',
-    '1. Ask only what you need: model or size details, condition (are there scratches?), what comes with it, anything wrong with it.',
+    '1. Ask only what you need: model or size details, condition (are there scratches?), what comes with it, anything wrong with it. Look at the photos to confirm the model and condition, and ask if they disagree.',
     '2. dba_price_check with mustContain set to the model words, so other models and accessories are left out. Suggest a price and say why.',
     '3. dba_filters for the category (the deepest level that fits); prefer the one most comparable listings use.',
     '4. Write a short, honest Danish title and description: what it is, condition, what is included and not included.',
