@@ -15,7 +15,7 @@ export class StoredSession implements SessionProvider {
   private loaded = false;
 
   async cookieHeader(url: string): Promise<string | undefined> {
-    if (!this.loaded) {
+    if (!this.loaded || !this.jar) {
       this.jar = (await loadSession())?.jar;
       this.loaded = true;
     }
@@ -24,6 +24,12 @@ export class StoredSession implements SessionProvider {
 
   async onSetCookie(url: string, lines: string[]): Promise<void> {
     if (this.jar?.update(url, lines)) await saveSession(this.jar);
+  }
+
+  /** Drop the in-memory jar so the next request re-reads session.enc from disk. */
+  reset(): void {
+    this.jar = undefined;
+    this.loaded = false;
   }
 }
 

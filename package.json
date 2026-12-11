@@ -1,25 +1,43 @@
 {
   "name": "dba-mcp",
-  "version": "0.1.0",
-  "description": "MCP server (stdio) for DBA.dk, the Danish second-hand marketplace: search, listing details, price checks, and managing your own ads. Personal, low-volume use.",
+  "version": "0.2.0",
+  "description": "MCP server for DBA.dk, the Danish second-hand marketplace: search, listing details, price checks, and managing your own ads & messages locally. Includes a privacy-first read-only HTTP mode.",
   "main": "dist/index.js",
   "bin": {
     "dba-mcp": "dist/index.js"
   },
+  "files": [
+    "dist",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
   "type": "module",
   "engines": {
     "node": ">=22.13"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thrugz/dba-mcp.git"
+  },
+  "homepage": "https://github.com/thrugz/dba-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/thrugz/dba-mcp/issues"
   },
   "scripts": {
     "build": "tsc && chmod +x dist/index.js",
     "typecheck": "tsc --noEmit",
     "test": "tsc -p tsconfig.test.json && node --test 'build-test/test/**/*.test.js'",
     "check": "npm run typecheck && npm test && npm run build",
-    "start": "node dist/index.js"
+    "prepublishOnly": "npm run check",
+    "start": "node dist/index.js",
+    "start:http": "node dist/index.js serve-http"
   },
   "keywords": [
     "mcp",
+    "model-context-protocol",
     "dba",
+    "dba.dk",
     "denmark",
     "marketplace"
   ],

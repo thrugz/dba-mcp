@@ -1,0 +1,9 @@
+node_modules
+dist
+build-test
+.git
+test
+docs
+skills
+*.mcpb
+.DS_Store

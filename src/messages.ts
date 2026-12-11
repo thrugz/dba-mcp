@@ -51,6 +51,10 @@ export interface Message {
 
 let cachedUserId: string | undefined;
 
+export function clearUserIdCache(): void {
+  cachedUserId = undefined;
+}
+
 /** The numeric DBA user id the messaging API is keyed on, read from the My items page. */
 export async function userId(http: Http): Promise<string> {
   if (cachedUserId) return cachedUserId;

@@ -1,0 +1,42 @@
+{
+  "manifest_version": "0.3",
+  "name": "dba-mcp",
+  "display_name": "DBA.dk",
+  "version": "0.2.0",
+  "description": "Search DBA.dk, price-check items, draft and publish ads, and reply to buyers — 100% locally on your own computer.",
+  "author": {
+    "name": "thrugz",
+    "url": "https://github.com/thrugz/dba-mcp"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thrugz/dba-mcp"
+  },
+  "license": "MIT",
+  "server": {
+    "type": "node",
+    "entry_point": "dist/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/dist/index.js"],
+      "env": {
+        "DBA_ENABLE_WRITE": "${user_config.enable_write}"
+      }
+    }
+  },
+  "user_config": {
+    "enable_write": {
+      "type": "boolean",
+      "title": "Enable selling & messaging (write tools)",
+      "description": "Allow drafting/publishing ads, editing ads, and replying to buyers. Every action previews first and requires your explicit yes.",
+      "default": true,
+      "required": false
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "node": ">=22.13.0"
+    }
+  }
+}

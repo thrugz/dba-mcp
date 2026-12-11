@@ -23,19 +23,62 @@ const MAC_BROWSERS = [
   'Chromium.app/Contents/MacOS/Chromium',
 ];
 
+const WIN_BROWSERS = [
+  'Google\\Chrome\\Application\\chrome.exe',
+  'BraveSoftware\\Brave-Browser\\Application\\brave.exe',
+  'Microsoft\\Edge\\Application\\msedge.exe',
+  'Vivaldi\\Application\\vivaldi.exe',
+  'Chromium\\Application\\chrome.exe',
+];
+
+const LINUX_BROWSERS = [
+  '/usr/bin/google-chrome',
+  '/usr/bin/google-chrome-stable',
+  '/usr/bin/brave-browser',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/usr/bin/microsoft-edge',
+  '/usr/bin/vivaldi',
+  '/snap/bin/chromium',
+];
+
+export interface FindBrowserOpts {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  exists?: (p: string) => boolean;
+}
+
 /** DBA_MCP_BROWSER (path to a Chromium-based browser) or the first one installed. */
-export function findBrowser(): string | undefined {
-  const env = process.env.DBA_MCP_BROWSER?.trim();
+export function findBrowser(opts: FindBrowserOpts = {}): string | undefined {
+  const envMap = opts.env ?? process.env;
+  const exists = opts.exists ?? existsSync;
+  const platform = opts.platform ?? process.platform;
+
+  const env = envMap.DBA_MCP_BROWSER?.trim();
   if (env) {
-    if (!existsSync(env)) throw new DbaError(`DBA_MCP_BROWSER points to ${env}, which does not exist.`);
+    if (!exists(env)) throw new DbaError(`DBA_MCP_BROWSER points to ${env}, which does not exist.`);
     return env;
   }
-  if (process.platform === 'darwin') {
+  if (platform === 'darwin') {
     for (const root of ['/Applications', join(homedir(), 'Applications')]) {
       for (const rel of MAC_BROWSERS) {
         const p = join(root, rel);
-        if (existsSync(p)) return p;
+        if (exists(p)) return p;
       }
+    }
+  } else if (platform === 'win32') {
+    const roots = [envMap.PROGRAMFILES, envMap['PROGRAMFILES(X86)'], envMap.LOCALAPPDATA].filter(
+      (r): r is string => Boolean(r),
+    );
+    for (const root of roots) {
+      for (const rel of WIN_BROWSERS) {
+        const p = `${root.replace(/[\\/]+$/, '')}\\${rel}`;
+        if (exists(p)) return p;
+      }
+    }
+  } else if (platform === 'linux') {
+    for (const p of LINUX_BROWSERS) {
+      if (exists(p)) return p;
     }
   }
   return undefined;

@@ -5,18 +5,46 @@ import { runStdio } from './server.js';
 
 const HELP = `dba-mcp: MCP server for DBA.dk
 
-  dba-mcp            run the MCP server on stdio
-  dba-mcp login      log in to DBA in Chrome and save the session (encrypted)
-  dba-mcp status     show whether a session is saved and still works
-  dba-mcp logout     delete the saved session
+  dba-mcp                        run the MCP server on stdio (local, full features)
+  dba-mcp setup [--write]        configure Claude Desktop & log in to DBA
+                [--npx] [--no-login]
+  dba-mcp login                  log in to DBA in your browser and save the session (encrypted)
+  dba-mcp status                 show whether a session is saved and still works
+  dba-mcp logout                 delete the saved session
+  dba-mcp serve-http [--port N]  run the public read-only Streamable HTTP server (no login, no PII)
 `;
+
+function flagValue(args: string[], name: string): string | undefined {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+}
 
 async function main(args: string[]): Promise<number> {
   const cmd = args[0] ?? 'serve';
+  const rest = args.slice(1);
   switch (cmd) {
     case 'serve':
       await runStdio();
       return -1; // keep running
+    case 'serve-http': {
+      const { runReadOnlyHttp } = await import('./http-server.js');
+      const portArg = flagValue(rest, '--port');
+      const hostArg = flagValue(rest, '--host');
+      await runReadOnlyHttp({
+        ...(portArg ? { port: Number(portArg) } : {}),
+        ...(hostArg ? { host: hostArg } : {}),
+      });
+      return -1; // keep running
+    }
+    case 'setup': {
+      const { runSetup } = await import('./setup.js');
+      await runSetup({
+        writeEnabled: rest.includes('--write'),
+        useNpx: rest.includes('--npx'),
+        skipLogin: rest.includes('--no-login'),
+      });
+      return 0;
+    }
     case 'login': {
       const { login } = await import('./login.js');
       await login();
