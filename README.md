@@ -1,5 +1,8 @@
 # dba-mcp
 
+> [!NOTE]
+> **Looking for the actively maintained version?** This standalone repository is kept for reference and receives only occasional updates. DBA.dk is now built into **[DK-MCP](https://dkmcp.dk)** ([`thrugz/dk-mcp`](https://github.com/thrugz/dk-mcp)) alongside 22 other Danish services (GulogGratis, Aula, Holdsport, Nemlig, Bank, Elpriser, Boligsiden, CVR & more).
+
 MCP server for [DBA.dk](https://www.dba.dk) (Den Blå Avis), the Danish second-hand marketplace, part of Vend.
 
 Let Claude search DBA, research fair prices, write Danish ads from your photos, create private drafts, publish after your yes, and triage buyer messages — **without your DBA login or messages ever leaving your computer**.
