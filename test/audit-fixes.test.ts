@@ -492,7 +492,7 @@ test('price filtering keeps explicit accessory words, dba_price_check aligns cou
 });
 
 test('CLI validates --port and documents --host; manifest.json defaults enable_write to false', async () => {
-  const indexJs = join(repoRoot, 'dist', 'index.js');
+  const indexJs = fileURLToPath(new URL('../src/index.js', import.meta.url));
   const help = await execFileAsync(process.execPath, [indexJs, 'help']);
   assert.match(help.stdout, /--host/);
 
