@@ -13,6 +13,7 @@ export const CONDITIONS: Record<string, string> = {
   like_new: '2', // Som ny - ingen synlige brugsspor
   good: '3', // Brugt - men i god stand
   worn: '4', // Brugt - med synlige brugsspor
+  needs_repair: '5', // Skal repareres
 };
 
 export const TRADE_TYPES: Record<string, string> = { for_sale: '1', give_away: '2', wanted: '3' };
@@ -196,5 +197,6 @@ function fold(s: string): string {
     .replace(/æ/g, 'ae')
     .replace(/ø/g, 'o')
     .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '');
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/aa/g, 'a');
 }

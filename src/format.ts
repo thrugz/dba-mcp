@@ -4,6 +4,7 @@ const TZ = 'Europe/Copenhagen';
 
 export function formatDate(d: Date | number): string {
   const date = typeof d === 'number' ? new Date(d) : d;
+  if (Number.isNaN(date.getTime())) return 'unknown date';
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: TZ,
     day: '2-digit',

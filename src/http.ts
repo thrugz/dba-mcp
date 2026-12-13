@@ -126,32 +126,40 @@ export class Http {
         }
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
-        let res: Response;
         try {
-          res = await this.fetchImpl(url, { method: m, headers, body, signal: ctrl.signal, redirect: 'manual' });
-        } catch (e) {
-          throw new DbaError(`Could not reach DBA: ${(e as Error).message}`);
+          let res: Response;
+          try {
+            res = await this.fetchImpl(url, { method: m, headers, body, signal: ctrl.signal, redirect: 'manual' });
+          } catch (e) {
+            throw new DbaError(`Could not reach DBA: ${(e as Error).message}`);
+          }
+          const sc = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+          if (sc.length) await session.onSetCookie(url, sc);
+          if (res.status >= 300 && res.status < 400) {
+            const loc = res.headers.get('location');
+            if (!loc) break;
+            const next = new URL(loc, url);
+            if (/\/auth\/login|login\.vend\.dk|login\.schibsted/.test(next.href)) {
+              throw new DbaError('Your DBA login has expired. Run `dba-mcp login` in a terminal.', 401);
+            }
+            url = toDbaUrl(next.href);
+            if (res.status !== 307 && res.status !== 308) {
+              m = 'GET';
+              body = undefined;
+            }
+            continue;
+          }
+          if (res.status === 401) throw new DbaError('DBA says you are not logged in. Run `dba-mcp login` in a terminal.', 401);
+          let text: string;
+          try {
+            text = await res.text();
+          } catch (e) {
+            throw new DbaError(`Could not reach DBA: ${(e as Error).message}`);
+          }
+          return { status: res.status, text, url };
         } finally {
           clearTimeout(timer);
         }
-        const sc = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
-        if (sc.length) await session.onSetCookie(url, sc);
-        if (res.status >= 300 && res.status < 400) {
-          const loc = res.headers.get('location');
-          if (!loc) break;
-          const next = new URL(loc, url);
-          if (/\/auth\/login|login\.vend\.dk|login\.schibsted/.test(next.href)) {
-            throw new DbaError('Your DBA login has expired. Run `dba-mcp login` in a terminal.', 401);
-          }
-          url = toDbaUrl(next.href);
-          if (res.status !== 307 && res.status !== 308) {
-            m = 'GET';
-            body = undefined;
-          }
-          continue;
-        }
-        if (res.status === 401) throw new DbaError('DBA says you are not logged in. Run `dba-mcp login` in a terminal.', 401);
-        return { status: res.status, text: await res.text(), url };
       }
       throw new DbaError('Too many redirects from DBA.');
     });
@@ -167,37 +175,56 @@ export class Http {
     for (let attempt = 0; ; attempt++) {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
-      let res: Response;
+      let res: Response | undefined;
+      let retryDelay: number | undefined;
       try {
-        res = await this.fetchImpl(url, { headers, signal: ctrl.signal, redirect: 'follow' });
-      } catch (e) {
-        clearTimeout(timer);
-        if (attempt < 2) {
-          await sleep(delay);
-          delay *= 2;
-          continue;
+        let currentUrl = url;
+        let hopRes: Response | undefined;
+        for (let hop = 0; hop <= 5; hop++) {
+          hopRes = await this.fetchImpl(currentUrl, { headers, signal: ctrl.signal, redirect: 'manual' });
+          if (hopRes.status >= 300 && hopRes.status < 400) {
+            const loc = hopRes.headers.get('location');
+            if (!loc) break;
+            if (hop === 5) throw new DbaError('Too many redirects from DBA.');
+            currentUrl = toDbaUrl(new URL(loc, currentUrl).href);
+            continue;
+          }
+          break;
         }
-        throw new DbaError(`Could not reach DBA: ${(e as Error).message}`);
+        res = hopRes!;
+        if (res.ok) return await res.text();
+      } catch (e) {
+        if (e instanceof DbaError) throw e;
+        if (attempt < 2) {
+          retryDelay = delay;
+          delay *= 2;
+        } else {
+          throw new DbaError(`Could not reach DBA: ${(e as Error).message}`);
+        }
+      } finally {
+        clearTimeout(timer);
       }
-      clearTimeout(timer);
-      if (res.ok) return await res.text();
-      if ((res.status === 429 || res.status >= 500) && attempt < 2) {
-        const ra = Number(res.headers.get('retry-after'));
+      if (retryDelay !== undefined) {
+        await sleep(retryDelay);
+        continue;
+      }
+      if ((res!.status === 429 || res!.status >= 500) && attempt < 2) {
+        const ra = Number(res!.headers.get('retry-after'));
         await sleep(Number.isFinite(ra) && ra > 0 ? Math.min(ra * 1000, 30_000) : delay);
         delay *= 2;
         continue;
       }
-      if (res.status === 404) throw new DbaError('Not found on DBA (the listing may be sold or removed).', 404);
-      if (res.status === 401 || res.status === 403)
-        throw new DbaError(`DBA refused the request (${res.status}). If this needs your account, run \`dba-mcp login\` again.`, res.status);
-      throw new DbaError(`DBA answered ${res.status} ${res.statusText}`, res.status);
+      if (res!.status === 404) throw new DbaError('Not found on DBA (the listing may be sold or removed).', 404);
+      if (res!.status === 401 || res!.status === 403)
+        throw new DbaError(`DBA refused the request (${res!.status}). If this needs your account, run \`dba-mcp login\` again.`, res!.status);
+      throw new DbaError(`DBA answered ${res!.status} ${res!.statusText}`, res!.status);
     }
   }
 }
 
 export function toDbaUrl(pathOrUrl: string): string {
   const u = new URL(pathOrUrl, BASE);
-  if (u.protocol !== 'https:' || !/(^|\.)dba\.dk$/.test(u.hostname)) {
+  if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443') || !/(^|\.)dba\.dk$/.test(u.hostname)) {
     throw new DbaError(`Refusing to fetch a non-DBA address: ${u.hostname}`);
   }
   return u.href;

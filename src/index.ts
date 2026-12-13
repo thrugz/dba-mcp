@@ -11,7 +11,8 @@ const HELP = `dba-mcp: MCP server for DBA.dk
   dba-mcp login                  log in to DBA in your browser and save the session (encrypted)
   dba-mcp status                 show whether a session is saved and still works
   dba-mcp logout                 delete the saved session
-  dba-mcp serve-http [--port N]  run the public read-only Streamable HTTP server (no login, no PII)
+  dba-mcp serve-http [--port N] [--host H]
+                                 run the public read-only Streamable HTTP server (no login, no PII)
 `;
 
 function flagValue(args: string[], name: string): string | undefined {
@@ -27,12 +28,26 @@ async function main(args: string[]): Promise<number> {
       await runStdio();
       return -1; // keep running
     case 'serve-http': {
-      const { runReadOnlyHttp } = await import('./http-server.js');
-      const portArg = flagValue(rest, '--port');
-      const hostArg = flagValue(rest, '--host');
+      const { parsePort, runReadOnlyHttp } = await import('./http-server.js');
+      let port: number | undefined;
+      if (rest.includes('--port')) {
+        const portArg = flagValue(rest, '--port');
+        if (!portArg || portArg.startsWith('-')) {
+          throw new Error('Missing value for --port.');
+        }
+        port = parsePort(portArg);
+      }
+      let host: string | undefined;
+      if (rest.includes('--host')) {
+        const hostArg = flagValue(rest, '--host');
+        if (!hostArg || hostArg.startsWith('-')) {
+          throw new Error('Missing value for --host.');
+        }
+        host = hostArg;
+      }
       await runReadOnlyHttp({
-        ...(portArg ? { port: Number(portArg) } : {}),
-        ...(hostArg ? { host: hostArg } : {}),
+        ...(port !== undefined ? { port } : {}),
+        ...(host !== undefined ? { host } : {}),
       });
       return -1; // keep running
     }

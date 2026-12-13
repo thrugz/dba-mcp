@@ -168,13 +168,14 @@ export function registerWriteTools(server: McpServer, http: Http): void {
           .array(z.string())
           .max(MAX_IMAGES)
           .optional()
-          .describe('Absolute paths of local image files or folders (all images in a folder, by name), in display order; replaces the draft\'s images'),
+          .describe('Absolute paths of local image files or folders (all images in a folder, by name), in display order; replaces the draft\'s images (pass [] to clear)'),
         postalcode: z.string().regex(/^\d{4}$/).optional().describe('Where you sell from; default is your profile\'s'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     async ({ draft, images, ...input }) => {
       try {
+        const expandedImages = images !== undefined ? (images.length > 0 ? await expandImagePaths(images) : []) : undefined;
         let id: string;
         if (draft) {
           id = parseItemId(draft);
@@ -183,10 +184,11 @@ export function registerWriteTools(server: McpServer, http: Http): void {
         } else {
           id = await newDraft(http);
         }
-        const uploaded = images?.length ? await uploadImages(http, id, await expandImagePaths(images)) : undefined;
+        const uploaded =
+          expandedImages !== undefined ? (expandedImages.length > 0 ? await uploadImages(http, id, expandedImages) : []) : undefined;
         const current = (await validateDraft(http, id)).item;
         const data = applyDraft(current.data, input);
-        if (uploaded) data.image = uploaded;
+        if (uploaded !== undefined) data.image = uploaded;
         await saveDraft(http, id, data);
         const { item, violations } = await validateDraft(http, id);
         const fields = await formFields(http, id);
@@ -244,12 +246,12 @@ export function registerWriteTools(server: McpServer, http: Http): void {
         if (ad.state.type !== 'DRAFT') return ok(`Ad ${id} is not a draft (it is ${ad.state.label}). Nothing to publish.`);
         const { item, violations } = await validateDraft(http, id);
         if (violations.length) return ok(`Not ready, DBA needs these fixed first (use dba_draft_ad):\n${renderViolations(violations)}`);
-        if (shipping && (item.data as { giveaway?: unknown }).giveaway) return ok('A giveaway cannot use DBA shipping. Publish it pick-up only.');
+        if (shipping && item.data.trade_type === 'GIVEAWAY') return ok('A giveaway cannot use DBA shipping. Publish it pick-up only.');
         let deliveryText = 'Delivery: pick-up only (no DBA shipping).';
         let sender: SellerAddress | undefined;
         if (shipping) {
-          const page = await deliveryPage(http, id).catch(() => undefined);
-          sender = page?.address;
+          const page = await deliveryPage(http, id);
+          sender = page.address;
           const missing = missingShippingDetails(sender);
           if (missing.length) {
             return ok(`DBA shipping needs your ${missing.join(', ')}, and DBA has none saved. Add them once on dba.dk, or publish pick-up only.`);

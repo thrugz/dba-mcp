@@ -53,6 +53,8 @@ export function registerAccountTools(server: McpServer, http: Http, opts: Accoun
           return { error: (e as Error).message };
         });
         if (!saved) {
+          opts.session?.reset();
+          clearUserIdCache();
           return ok(
             [
               'Login: not logged in (no saved session).',
@@ -67,6 +69,7 @@ export function registerAccountTools(server: McpServer, http: Http, opts: Accoun
           return ok([`Login: session file could not be opened (${saved.error}).`, writeLine].join('\n'));
         }
         opts.session?.reset();
+        clearUserIdCache();
         try {
           const r = await listMyAds(http, { facet: 'ALL', limit: 1 });
           const counts = r.facets.map((f) => `${f.label} ${f.total}`).join(', ');

@@ -29,7 +29,7 @@
       "type": "boolean",
       "title": "Enable selling & messaging (write tools)",
       "description": "Allow drafting/publishing ads, editing ads, and replying to buyers. Every action previews first and requires your explicit yes.",
-      "default": true,
+      "default": false,
       "required": false
     }
   },

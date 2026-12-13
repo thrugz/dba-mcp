@@ -66,6 +66,7 @@ function words(s: string): string[] {
 }
 
 export interface ComparableFilter {
+  query?: string;
   mustContain?: string[];
   exclude?: string[];
   dropAccessories?: boolean;
@@ -74,7 +75,12 @@ export interface ComparableFilter {
 /** Keep listings that are the same kind of item: every mustContain term in the title, no excluded word. */
 export function filterComparable<T extends { title: string }>(listings: T[], f: ComparableFilter): { kept: T[]; dropped: number } {
   const must = (f.mustContain ?? []).map(norm).filter(Boolean);
-  const excl = new Set([...(f.exclude ?? []).map(norm), ...(f.dropAccessories ? ACCESSORY_WORDS : [])]);
+  const explicitTexts = [f.query ?? '', ...(f.mustContain ?? [])].map(norm).filter(Boolean);
+  const explicitWords = new Set(explicitTexts.flatMap(words));
+  const accessories = f.dropAccessories
+    ? ACCESSORY_WORDS.filter((a) => (a.includes(' ') ? !explicitTexts.some((t) => t.includes(a)) : !explicitWords.has(a)))
+    : [];
+  const excl = new Set([...(f.exclude ?? []).map(norm), ...accessories]);
   const kept = listings.filter((l) => {
     const t = norm(l.title);
     const w = words(l.title);

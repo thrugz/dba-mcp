@@ -100,10 +100,20 @@ export function parseItem(html: string, id: string): Item {
   let coordinates: Item['coordinates'];
   const mapHref = main.find('[data-testid="map-link"]').attr('href');
   if (mapHref) {
-    const u = new URL(mapHref, 'https://www.dba.dk');
-    const lat = Number(u.searchParams.get('lat'));
-    const lon = Number(u.searchParams.get('lon'));
-    if (Number.isFinite(lat) && Number.isFinite(lon) && lat !== 0) coordinates = { lat, lon };
+    try {
+      const u = new URL(mapHref, 'https://www.dba.dk');
+      const latRaw = u.searchParams.get('lat');
+      const lonRaw = u.searchParams.get('lon');
+      if (latRaw !== null && latRaw.trim() !== '' && lonRaw !== null && lonRaw.trim() !== '') {
+        const lat = Number(latRaw);
+        const lon = Number(lonRaw);
+        if (Number.isFinite(lat) && Number.isFinite(lon) && (lat !== 0 || lon !== 0)) {
+          coordinates = { lat, lon };
+        }
+      }
+    } catch {
+      /* ignore malformed map URL */
+    }
   }
 
   const category: string[] = [];

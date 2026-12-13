@@ -16,7 +16,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import * as cheerio from 'cheerio';
-import { EditorItem, getEditorItem, parseJson, Violation } from './account.js';
+import { EditorItem, getEditorItem, parseJson, renderViolations, Violation } from './account.js';
 import { formatPrice } from './format.js';
 import { DbaError, Http } from './http.js';
 
@@ -92,15 +92,19 @@ async function putDraft(http: Http, id: string, etag: string, data: EditorItem['
   });
   if (r.status === 412) throw new DbaError('The draft changed since it was loaded (open in a browser?). Try again.', 412);
   const res = r.text ? parseJson<{ violations?: Violation[]; redirectUrl?: string; requiredVerification?: boolean; etag?: string }>(r.text, 'the draft') : {};
-  if (r.status === 409) return { ok: false, violations: res.violations ?? [], res };
+  if (r.status === 409) return { ok: false, status: r.status, violations: res.violations ?? [], res };
   if (r.status < 200 || r.status >= 300) throw new DbaError(`DBA did not save the draft (${r.status}).`, r.status);
   if (res.requiredVerification) throw new DbaError('DBA wants you to verify your account (MitID) before publishing. Do it once on dba.dk.');
-  return { ok: (res.violations ?? []).length === 0, violations: res.violations ?? [], res };
+  return { ok: (res.violations ?? []).length === 0, status: r.status, violations: res.violations ?? [], res };
 }
 
 export async function saveDraft(http: Http, id: string, data: EditorItem['data']): Promise<void> {
   const item = await getEditorItem(http, id);
-  await putDraft(http, id, item.etag, data, false);
+  const res = await putDraft(http, id, item.etag, data, false);
+  if (!res.ok) {
+    const details = res.violations.length ? `:\n${renderViolations(res.violations)}` : '.';
+    throw new DbaError(`DBA did not save the draft (${res.status})${details}`, res.status);
+  }
 }
 
 export async function validateDraft(http: Http, id: string): Promise<{ item: EditorItem; violations: Violation[] }> {
@@ -125,8 +129,21 @@ export async function expandImagePaths(paths: string[]): Promise<string[]> {
         .filter((n) => !n.startsWith('.') && IMAGE_TYPES[extname(n).toLowerCase()])
         .sort((a, b) => a.localeCompare(b, 'da', { numeric: true }));
       if (names.length === 0) throw new DbaError(`No images (jpg, png, gif, webp, heic, avif) in ${p}`);
-      out.push(...names.map((n) => join(p, n)));
-    } else out.push(p);
+      for (const n of names) {
+        const full = join(p, n);
+        const fs = await stat(full).catch(() => undefined);
+        if (!fs?.isFile()) throw new DbaError(`Image not found: ${full}`);
+        if (fs.size > MAX_IMAGE_BYTES) throw new DbaError(`Image too large (over 25 MB): ${n}`);
+        out.push(full);
+      }
+    } else {
+      if (!s.isFile()) throw new DbaError(`Image not found: ${p}`);
+      if (!IMAGE_TYPES[extname(p).toLowerCase()]) {
+        throw new DbaError(`Not a supported image (jpg, png, gif, webp, heic, avif): ${basename(p)}`);
+      }
+      if (s.size > MAX_IMAGE_BYTES) throw new DbaError(`Image too large (over 25 MB): ${basename(p)}`);
+      out.push(p);
+    }
   }
   if (out.length > MAX_IMAGES) throw new DbaError(`At most ${MAX_IMAGES} images (found ${out.length}).`);
   return out;
@@ -411,7 +428,7 @@ export function parseChooseProducts(html: string): ChooseProductsConfig | undefi
 export function freePackage(cfg: ChooseProductsConfig): PackageChoice | undefined {
   const choices = cfg.props?.choices ?? [];
   return (
-    choices.find((c) => c.externalId === 'recommerce-basic' && (c.price?.rawActual ?? 0) === 0) ??
+    choices.find((c) => c.externalId === 'recommerce-basic' && c.price?.rawActual === 0) ??
     choices.find((c) => c.price?.rawActual === 0)
   );
 }

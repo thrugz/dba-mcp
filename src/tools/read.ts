@@ -21,7 +21,7 @@ const searchShape = {
   condition: z
     .array(conditionEnum)
     .optional()
-    .describe('new = unopened, like_new = no visible wear, good = used but good, worn = visible wear'),
+    .describe('new = unopened, like_new = no visible wear, good = used but good, worn = visible wear, needs_repair = needs repair'),
   seller: z.enum(Object.keys(SELLERS) as [string, ...string[]]).optional(),
   tradeType: z.enum(Object.keys(TRADE_TYPES) as [string, ...string[]]).optional().describe('Default: all'),
   location: z
@@ -143,13 +143,18 @@ export function registerReadTools(server: McpServer, http: Http): void {
           all.push(...r.listings);
           if (page >= r.lastPage) break;
         }
-        const { kept, dropped } = filterComparable(all, { mustContain, exclude, dropAccessories });
+        const { kept, dropped } = filterComparable(all, { query: input.query, mustContain, exclude, dropAccessories });
         const stats = priceStats(kept);
         if (!stats) return ok(`No priced comparable listings (${total} results, ${dropped} left out as accessories or other models). Loosen mustContain or exclude.`);
+        const excludedPrices = kept.length - stats.count;
+        const notes = [
+          dropped ? `${dropped} left out as accessories or other models` : undefined,
+          excludedPrices ? `${excludedPrices} without valid price or extreme outliers` : undefined,
+        ].filter(Boolean);
         const examples = kept.filter((l) => l.priceAmount && l.priceAmount >= stats.p25 && l.priceAmount <= stats.p75).slice(0, 8);
         return ok(
           [
-            `${total.toLocaleString('da-DK')} matching listings, sampled ${all.length}, compared ${kept.length}${dropped ? ` (${dropped} left out as accessories or other models)` : ''}.`,
+            `${total.toLocaleString('da-DK')} matching listings, sampled ${all.length}, compared ${stats.count}${notes.length ? ` (${notes.join('; ')})` : ''}.`,
             renderStats(stats),
             '',
             'Examples around the median:',

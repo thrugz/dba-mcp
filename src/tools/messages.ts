@@ -63,7 +63,7 @@ export function registerMessageWriteTools(server: McpServer, http: Http): void {
         text: z.string().min(1).max(4000),
         confirm: z.boolean().optional(),
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
     async ({ conversation, text, confirm }) => {
       try {

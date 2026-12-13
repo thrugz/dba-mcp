@@ -41,25 +41,33 @@ export function open(key: Buffer, sealed: Buffer): Buffer {
   return Buffer.concat([d.update(sealed.subarray(12, sealed.length - 16)), d.final()]);
 }
 
+function pathMatches(reqPath: string, cookiePath: string): boolean {
+  const cp = cookiePath || '/';
+  if (reqPath === cp) return true;
+  if (!reqPath.startsWith(cp)) return false;
+  return cp.endsWith('/') || reqPath[cp.length] === '/';
+}
+
 export class CookieJar {
   constructor(public cookies: StoredCookie[] = []) {}
 
   header(url: string, now = Date.now() / 1000): string | undefined {
     const u = new URL(url);
-    const host = u.hostname;
+    const host = u.hostname.toLowerCase();
     const out = this.cookies.filter((c) => {
       if (c.expires > 0 && c.expires < now) return false;
       if (c.secure && u.protocol !== 'https:') return false;
-      const d = c.domain.replace(/^\./, '');
-      const domainOk = c.domain.startsWith('.') ? host === d || host.endsWith(`.${d}`) : host === d;
-      return domainOk && u.pathname.startsWith(c.path || '/');
+      const cDomain = c.domain.toLowerCase();
+      const d = cDomain.replace(/^\./, '');
+      const domainOk = cDomain.startsWith('.') ? host === d || host.endsWith(`.${d}`) : host === d;
+      return domainOk && pathMatches(u.pathname, c.path);
     });
     return out.length ? out.map((c) => `${c.name}=${c.value}`).join('; ') : undefined;
   }
 
   /** Apply Set-Cookie headers from a response to `url`. Returns true if anything changed. */
   update(url: string, setCookies: string[]): boolean {
-    const host = new URL(url).hostname;
+    const host = new URL(url).hostname.toLowerCase();
     let changed = false;
     for (const line of setCookies) {
       const [pair, ...attrs] = line.split(';');
@@ -68,20 +76,32 @@ export class CookieJar {
       const name = pair!.slice(0, eq).trim();
       const value = pair!.slice(eq + 1).trim();
       const c: StoredCookie = { name, value, domain: host, path: '/', expires: -1, secure: false };
+      let hasMaxAge = false;
       for (const a of attrs) {
         const [k, ...v] = a.trim().split('=');
         const key = k!.toLowerCase();
         const val = v.join('=').trim();
-        if (key === 'domain' && val) c.domain = val.startsWith('.') ? val : `.${val}`;
-        else if (key === 'path' && val) c.path = val;
-        else if (key === 'max-age') c.expires = Date.now() / 1000 + Number(val);
-        else if (key === 'expires' && c.expires === -1) {
+        if (key === 'domain' && val) {
+          const lower = val.toLowerCase();
+          c.domain = lower.startsWith('.') ? lower : `.${lower}`;
+        } else if (key === 'path' && val) c.path = val;
+        else if (key === 'max-age') {
+          if (/^-?\d+$/.test(val)) {
+            const secs = Number(val);
+            if (Number.isFinite(secs)) {
+              c.expires = Date.now() / 1000 + secs;
+              hasMaxAge = true;
+            }
+          }
+        } else if (key === 'expires' && !hasMaxAge) {
           const t = Date.parse(val);
           if (Number.isFinite(t)) c.expires = t / 1000;
         } else if (key === 'secure') c.secure = true;
         else if (key === 'httponly') c.httpOnly = true;
       }
-      const i = this.cookies.findIndex((x) => x.name === c.name && x.domain === c.domain && x.path === c.path);
+      const i = this.cookies.findIndex(
+        (x) => x.name === c.name && x.domain.toLowerCase() === c.domain && x.path === c.path,
+      );
       const deleted = c.expires !== -1 && c.expires <= Date.now() / 1000;
       if (i >= 0) {
         if (deleted) this.cookies.splice(i, 1);

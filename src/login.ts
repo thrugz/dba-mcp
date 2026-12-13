@@ -9,7 +9,7 @@
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DbaError } from './http.js';
 import { CookieJar, StoredCookie, saveSession } from './store/session.js';
 
@@ -118,7 +118,7 @@ export async function login(log: (s: string) => void = (s) => process.stderr.wri
           'Set DBA_MCP_BROWSER to the path of a Chromium-based browser, or run `npx playwright-core install chromium`.',
       );
     });
-  if (executablePath) log(`Using ${executablePath.split('/').pop()}.`);
+  if (executablePath) log(`Using ${basename(executablePath)}.`);
   try {
     const page = ctx.pages()[0] ?? (await ctx.newPage());
     await page.goto('https://www.dba.dk/auth/login?redirectUrl=https%3A%2F%2Fwww.dba.dk%2Fmy-items');
